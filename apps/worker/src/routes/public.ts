@@ -195,6 +195,7 @@ function buildServicePayload(
     name: service.name,
     group: service.group ?? null,
     status,
+    checkedAt: statusRecord?.checkedAt ?? null,
     uptimePercentage: historyRecord?.uptimePercentage ?? null,
     latencyMs: getMedianLatency(historyRecord?.locations ?? []),
     history: historyRecord?.history ?? Array.from({ length: HISTORY_WINDOW_DAYS }, () => 'unknown' as const),
@@ -271,7 +272,6 @@ function resolveMaterializedServices(
   materializedServices: unknown[],
   config: StatusConfig,
   statuses: Map<string, PublicServiceStatusRecord>,
-  snapshotUpdatedAt: string,
   now: Date
 ): { services: unknown[]; statuses: Map<string, PublicServiceStatusRecord> } | null {
   const byId = new Map<string, Record<string, unknown>>()
@@ -309,7 +309,7 @@ function resolveMaterializedServices(
               : materialized.status === 'outage'
                 ? ('down' as const)
                 : ('unknown' as const),
-          checkedAt: snapshotUpdatedAt,
+          checkedAt: typeof materialized.checkedAt === 'string' ? materialized.checkedAt : null,
         }
     resolvedStatuses.set(service.id, statusRecord)
 
@@ -321,6 +321,7 @@ function resolveMaterializedServices(
       name: service.name,
       group: service.group ?? null,
       status,
+      checkedAt: statusRecord.checkedAt,
       notes: getServiceNotes(service, status, statusRecord.checkedAt, stale),
     }
   })
@@ -357,6 +358,7 @@ function isMaterializedService(value: unknown): value is Record<string, unknown>
   return (
     typeof service.id === 'string' && service.id.length > 0 &&
     ['operational', 'degraded', 'outage', 'unknown'].includes(service.status as string) &&
+    (service.checkedAt === null || (typeof service.checkedAt === 'string' && Number.isFinite(Date.parse(service.checkedAt)))) &&
     validPercent(service.uptimePercentage) &&
     validLatency(service.latencyMs) &&
     validHistory(service.history) &&
@@ -396,7 +398,6 @@ async function resolveFreshMaterializedServices(
     materialized.services,
     config,
     currentStatuses,
-    materialized.updatedAt,
     now
   )
 }
@@ -568,6 +569,7 @@ export async function handleHealth(env: unknown, now = new Date()): Promise<Resp
             status: lastRun.status,
             startedAt: lastRun.startedAt,
             finishedAt: lastRun.finishedAt,
+            gitSha: lastRun.gitSha,
             servicesChecked: lastRun.servicesChecked,
           }
         : null,

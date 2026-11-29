@@ -3,8 +3,6 @@ name: Deploy Pulseflare
 on:
   pull_request:
   push:
-    branches:
-      - main
   workflow_dispatch:
 
 # Deploys mutate shared Cloudflare resources (Worker, D1, secrets); run them
@@ -42,7 +40,7 @@ jobs:
 
   deploy:
     needs: verify
-    if: github.ref == 'refs/heads/main' && vars.PULSEFLARE_ENABLE_DEPLOY == 'true'
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref_name == github.event.repository.default_branch && vars.PULSEFLARE_ENABLE_DEPLOY == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -88,6 +86,12 @@ jobs:
             echo "Missing GitHub secret: PULSEFLARE_REMOTE_PROBE_TOKEN"
             exit 1
           fi
+
+      - name: Capture configured service IDs
+        id: status-config
+        run: |
+          service_ids="$(node --experimental-strip-types .github/scripts/validate-status-config.mjs --service-ids)"
+          echo "service_ids=${service_ids}" >> "$GITHUB_OUTPUT"
           if [ -z "${PULSEFLARE_REMOTE_PROBE_URL}" ] && [ -n "${PULSEFLARE_REMOTE_PROBE_TOKEN}" ]; then
             echo "Missing GitHub variable: PULSEFLARE_REMOTE_PROBE_URL"
             exit 1
@@ -122,4 +126,6 @@ jobs:
         run: printf '%s' "$PULSEFLARE_REMOTE_PROBE_TOKEN" | npx wrangler secret put PULSEFLARE_REMOTE_PROBE_TOKEN --config apps/worker/wrangler.deploy.toml
 
       - name: Verify live deployment
+        env:
+          PULSEFLARE_EXPECTED_SERVICE_IDS: ${{ steps.status-config.outputs.service_ids }}
         run: node .github/scripts/smoke-test.mjs

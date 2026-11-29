@@ -5,14 +5,20 @@ import { describe, it } from 'node:test'
 const WORKFLOW_PATH = new URL('../workflows/deploy.yml', import.meta.url)
 
 describe('deploy workflow', () => {
-  it('validates the checked-in config and gates manual deploys to enabled main refs', () => {
+  it('validates the checked-in config and gates deploys to the enabled default branch', () => {
     const workflow = readFileSync(WORKFLOW_PATH, 'utf8')
 
     assert.match(workflow, /workflow_dispatch:/)
     assert.match(workflow, /node --experimental-strip-types \.github\/scripts\/validate-status-config\.mjs/)
-    assert.match(workflow, /if: github\.ref == 'refs\/heads\/main' && vars\.PULSEFLARE_ENABLE_DEPLOY == 'true'/)
+    assert.match(workflow, /github\.event_name == 'push' \|\| github\.event_name == 'workflow_dispatch'/)
+    assert.match(workflow, /github\.ref_name == github\.event\.repository\.default_branch/)
+    assert.match(workflow, /vars\.PULSEFLARE_ENABLE_DEPLOY == 'true'/)
+    assert.doesNotMatch(workflow, /refs\/heads\/main/)
     assert.match(workflow, /PULSEFLARE_GIT_SHA_RENDERED="\$\{\{ github\.sha \}\}"/)
     assert.match(workflow, /PULSEFLARE_EXPECTED_SHA: \$\{\{ github\.sha \}\}/)
+    assert.match(workflow, /id: status-config/)
+    assert.match(workflow, /validate-status-config\.mjs --service-ids/)
+    assert.match(workflow, /PULSEFLARE_EXPECTED_SERVICE_IDS: \$\{\{ steps\.status-config\.outputs\.service_ids \}\}/)
   })
 
   it('queues overlapping deploys with a ref-scoped concurrency group', () => {

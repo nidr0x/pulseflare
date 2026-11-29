@@ -23,6 +23,7 @@ describe('getLatestCompletedSchedulerRun', () => {
               id: 'run-1',
               started_at: '2026-04-25T08:00:00.000Z',
               finished_at: '2026-04-25T08:01:00.000Z',
+              git_sha: 'abc123',
               status: 'succeeded',
               services_checked: 1,
               up_count: 1,
@@ -39,6 +40,7 @@ describe('getLatestCompletedSchedulerRun', () => {
       status: 'succeeded',
       startedAt: '2026-04-25T08:00:00.000Z',
       finishedAt: '2026-04-25T08:01:00.000Z',
+      gitSha: 'abc123',
     })
     expect(query).toContain("WHERE status IN ('succeeded', 'failed')")
     expect(query).toContain('ORDER BY finished_at DESC')
@@ -199,22 +201,26 @@ describe('listPublicServiceStatuses', () => {
 })
 
 describe('getPublicServiceHistory', () => {
-  it('reads daily rollups and exposes the latest latency per location', async () => {
+  it('uses service outcomes for uptime and location rollups for regional data', async () => {
     const database = {
       prepare(query: string) {
-        expect(query).toContain('FROM daily_check_rollups')
+        const serviceOutcomes = query.includes('FROM daily_service_rollups')
 
         return {
           bind() {
             return {
               async all() {
                 return {
-                  results: [
+                  results: serviceOutcomes ? [
+                    { service_id: 'api', day: '2026-04-25', up_count: 1, down_count: 0, unknown_count: 0 },
+                    { service_id: 'api', day: '2026-04-24', up_count: 1, down_count: 0, unknown_count: 0 },
+                  ] : [
                     {
                       service_id: 'api',
                       day: '2026-04-25',
                       up_count: 1,
                       down_count: 1,
+                      unknown_count: 0,
                       location_label: 'region:iad',
                       last_latency_ms: 45,
                     },
@@ -223,6 +229,7 @@ describe('getPublicServiceHistory', () => {
                       day: '2026-04-25',
                       up_count: 1,
                       down_count: 0,
+                      unknown_count: 0,
                       location_label: 'region:fra',
                       last_latency_ms: 31,
                     },
@@ -231,6 +238,7 @@ describe('getPublicServiceHistory', () => {
                       day: '2026-04-24',
                       up_count: 1,
                       down_count: 0,
+                      unknown_count: 0,
                       location_label: 'region:iad',
                       last_latency_ms: 40,
                     },
@@ -239,6 +247,7 @@ describe('getPublicServiceHistory', () => {
                       day: '2026-04-24',
                       up_count: 1,
                       down_count: 0,
+                      unknown_count: 0,
                       location_label: 'region:fra',
                       last_latency_ms: 28,
                     },
@@ -258,8 +267,8 @@ describe('getPublicServiceHistory', () => {
     )
 
     expect(history.get('api')).toEqual({
-      uptimePercentage: 80,
-      history: ['up', 'degraded'],
+      uptimePercentage: 100,
+      history: ['up', 'up'],
       historyDays: ['2026-04-24', '2026-04-25'],
       locations: [
         { label: 'fra', uptimePercentage: 100, history: ['up'], latencyMs: 31 },
@@ -270,18 +279,22 @@ describe('getPublicServiceHistory', () => {
 
   it('trims per-location history to the latest bucket while keeping the full service window', async () => {
     const database = {
-      prepare() {
+      prepare(query: string) {
         return {
           bind() {
             return {
               async all() {
                 return {
-                  results: [
+                  results: query.includes('FROM daily_service_rollups') ? [
+                    { service_id: 'api', day: '2026-04-25', up_count: 0, down_count: 1, unknown_count: 0 },
+                    { service_id: 'api', day: '2026-04-24', up_count: 1, down_count: 0, unknown_count: 0 },
+                  ] : [
                     {
                       service_id: 'api',
                       day: '2026-04-25',
                       up_count: 0,
                       down_count: 2,
+                      unknown_count: 0,
                       location_label: 'region:iad',
                       last_latency_ms: 90,
                     },
@@ -290,6 +303,7 @@ describe('getPublicServiceHistory', () => {
                       day: '2026-04-24',
                       up_count: 2,
                       down_count: 0,
+                      unknown_count: 0,
                       location_label: 'region:iad',
                       last_latency_ms: 30,
                     },
@@ -318,12 +332,12 @@ describe('getPublicServiceHistory', () => {
 
   it('reports rollup query duration and D1 rows read when metadata is available', async () => {
     const database = {
-      prepare() {
+      prepare(query: string) {
         return {
           bind() {
             return {
               async all() {
-                return { results: [], meta: { rows_read: 37 } }
+                return { results: [], meta: { rows_read: query.includes('daily_service_rollups') ? 13 : 37 } }
               },
             }
           },
@@ -338,7 +352,37 @@ describe('getPublicServiceHistory', () => {
 
     expect(metrics).toHaveLength(1)
     expect(metrics[0]?.durationMs).toBeGreaterThanOrEqual(0)
-    expect(metrics[0]?.rowsRead).toBe(37)
+    expect(metrics[0]?.rowsRead).toBe(50)
+  })
+
+  it('keeps unknown attempts out of uptime and marks days without confirmed outcomes unknown', async () => {
+    const database = {
+      prepare(query: string) {
+        return {
+          bind() {
+            return {
+              async all() {
+                return {
+                  results: query.includes('FROM daily_service_rollups')
+                    ? [
+                        { service_id: 'api', day: '2026-04-24', up_count: 1, down_count: 0, unknown_count: 0 },
+                        { service_id: 'api', day: '2026-04-25', up_count: 0, down_count: 0, unknown_count: 3 },
+                      ]
+                    : [{ service_id: 'api', day: '2026-04-25', up_count: 0, down_count: 0, unknown_count: 3, location_label: 'region:iad', last_latency_ms: null }],
+                }
+              },
+            }
+          },
+        }
+      },
+    } as unknown as D1Database
+
+    const history = await getPublicServiceHistory(database, new Date('2026-04-25T12:00:00.000Z'), 2)
+    expect(history.get('api')).toMatchObject({
+      uptimePercentage: 100,
+      history: ['up', 'unknown'],
+      locations: [{ uptimePercentage: null, history: ['unknown'] }],
+    })
   })
 })
 

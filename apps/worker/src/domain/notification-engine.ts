@@ -149,6 +149,8 @@ export function prepareNotificationDispatches(
     serviceId: string
     serviceName?: string
     occurredAt: string
+    suppressed?: boolean
+    blockedUntilOpen?: boolean
   }
 ): D1PreparedStatement[] {
   const dispatches = buildNotificationDispatches(input.mutation, config.notifications.providers)
@@ -164,7 +166,7 @@ export function prepareNotificationDispatches(
   const nextAttemptAt = new Date(Date.parse(input.occurredAt)).toISOString()
   const payload: NotificationPayload = {
     event: dispatches[0].event,
-    incidentId: input.incidentId,
+    incidentId: input.mutation.action === 'open' ? '' : input.incidentId,
     serviceId: input.serviceId,
     serviceName: input.serviceName ?? input.serviceId,
     reason: input.mutation.latestReason,
@@ -172,28 +174,113 @@ export function prepareNotificationDispatches(
     status,
   }
 
-  return dispatches.map((dispatch) =>
-    database
-      .prepare(
-        `
-          INSERT INTO notification_outbox (
-            id, provider_id, event, incident_id, service_id, payload_json,
-            status, attempts, next_attempt_at, last_error, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?, NULL, ?)
-          ON CONFLICT DO NOTHING
-        `
+  return dispatches.map((dispatch) => {
+    const statement =
+      input.mutation.action === 'open'
+        ? database.prepare(
+            `
+              INSERT INTO notification_outbox (
+                id, provider_id, event, incident_id, service_id, payload_json,
+                status, attempts, next_attempt_at, last_error, created_at,
+                suppressed, blocked_until_open
+              )
+              SELECT ?, ?, ?, incidents.id, ?, json_set(json(?), '$.incidentId', incidents.id),
+                     'pending', 0, ?, NULL, ?, ?, 0
+              FROM incidents
+              WHERE incidents.service_id = ? AND incidents.status = 'open'
+              ON CONFLICT DO NOTHING
+            `
+          )
+            .bind(
+              crypto.randomUUID(),
+              dispatch.providerId,
+              dispatch.event,
+              input.serviceId,
+              JSON.stringify({ ...payload, event: dispatch.event }),
+              nextAttemptAt,
+              input.occurredAt,
+              input.suppressed ? 1 : 0,
+              input.serviceId
+            )
+        : database
+            .prepare(
+              `
+                INSERT INTO notification_outbox (
+                  id, provider_id, event, incident_id, service_id, payload_json,
+                status, attempts, next_attempt_at, last_error, created_at,
+                suppressed, blocked_until_open
+              ) VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?, NULL, ?, 0, ?)
+                ON CONFLICT DO NOTHING
+              `
+            )
+            .bind(
+              crypto.randomUUID(),
+              dispatch.providerId,
+              dispatch.event,
+              input.incidentId,
+              input.serviceId,
+              JSON.stringify({ ...payload, event: dispatch.event }),
+              nextAttemptAt,
+              input.occurredAt,
+              input.blockedUntilOpen ? 1 : 0
+            )
+
+    return statement
+  })
+}
+
+export async function prepareResolutionNotificationDispatches(
+  database: D1Database,
+  config: StatusConfig,
+  input: {
+    incidentId: string
+    serviceId: string
+    serviceName?: string
+    reason: string | null
+    occurredAt: string
+  }
+): Promise<D1PreparedStatement[]> {
+  const result = (await database
+    .prepare(
+      `
+        SELECT provider_id, status, suppressed
+        FROM notification_outbox
+        WHERE incident_id = ? AND event = 'incident_opened'
+      `
+    )
+    .bind(input.incidentId)
+    .all()) as { results?: Array<{ provider_id: string; status: string; suppressed: number }> }
+  const openingByProvider = new Map((result.results ?? []).map((row) => [row.provider_id, row]))
+  const statements: D1PreparedStatement[] = []
+
+  for (const provider of config.notifications.providers) {
+    const opening = openingByProvider.get(provider.id)
+    if (!opening) continue
+
+    const openingConfirmed = opening.status === 'delivered'
+    const openingMayStillBeDelivered = opening.status === 'retrying' && opening.suppressed === 0
+    if (!openingConfirmed && !openingMayStillBeDelivered) continue
+
+    statements.push(
+      ...prepareNotificationDispatches(
+        database,
+        {
+          ...config,
+          notifications: { ...config.notifications, providers: [provider] },
+        },
+        {
+          mutation: { action: 'resolve', status: 'resolved', latestReason: input.reason },
+          incidentId: input.incidentId,
+          serviceId: input.serviceId,
+          serviceName: input.serviceName,
+          occurredAt: input.occurredAt,
+          blockedUntilOpen: openingMayStillBeDelivered,
+        }
       )
-      .bind(
-        crypto.randomUUID(),
-        dispatch.providerId,
-        dispatch.event,
-        input.incidentId,
-        input.serviceId,
-        JSON.stringify({ ...payload, event: dispatch.event }),
-        nextAttemptAt,
-        input.occurredAt
-      )
-  )
+    )
+  }
+
+  return statements
 }
 
 export async function enqueueNotificationDispatches(
@@ -221,12 +308,29 @@ export function prepareCancelPendingIncidentNotifications(
     .prepare(
       `
         UPDATE notification_outbox
-        SET status = 'failed', last_error = 'Incident resolved during notification grace period',
+        SET status = 'failed', last_error = 'Incident resolved before opening notification was delivered',
             claimed_by = NULL, claimed_until = NULL
-        WHERE incident_id = ? AND event = 'incident_opened' AND status IN ('pending', 'retrying')
+        WHERE incident_id = ? AND event = 'incident_opened' AND status = 'pending'
       `
     )
     .bind(incidentId)
+}
+
+export function prepareReleaseSuppressedIncidentNotifications(
+  database: D1Database,
+  incidentId: string,
+  releasedAt: string
+): D1PreparedStatement {
+  return database
+    .prepare(
+      `
+        UPDATE notification_outbox
+        SET suppressed = 0, next_attempt_at = ?, last_error = NULL
+        WHERE incident_id = ? AND event = 'incident_opened'
+          AND status = 'pending' AND suppressed = 1
+      `
+    )
+    .bind(releasedAt, incidentId)
 }
 
 export async function cancelPendingIncidentNotifications(
@@ -358,6 +462,8 @@ async function claimNotification(
         SET claimed_by = ?, claimed_until = ?
         WHERE id = ?
           AND status IN ('pending', 'retrying')
+          AND suppressed = 0
+          AND blocked_until_open = 0
           AND next_attempt_at <= ?
           AND (claimed_until IS NULL OR claimed_until <= ?)
       `
@@ -382,7 +488,10 @@ export async function dispatchPendingNotifications(
         SELECT candidate.id, candidate.provider_id, candidate.event, candidate.incident_id,
                candidate.service_id, candidate.payload_json, candidate.attempts
         FROM notification_outbox AS candidate
-        WHERE candidate.status IN ('pending', 'retrying') AND candidate.next_attempt_at <= ?
+        WHERE candidate.status IN ('pending', 'retrying')
+          AND candidate.suppressed = 0
+          AND candidate.blocked_until_open = 0
+          AND candidate.next_attempt_at <= ?
           AND (candidate.claimed_until IS NULL OR candidate.claimed_until <= ?)
           AND NOT EXISTS (
             SELECT 1
@@ -455,6 +564,19 @@ export async function dispatchPendingNotifications(
         )
         .bind(now.toISOString(), row.id, claimId)
         .run()
+      if (row.event === 'incident_opened') {
+        await database
+          .prepare(
+            `
+              UPDATE notification_outbox
+              SET blocked_until_open = 0, next_attempt_at = ?
+              WHERE incident_id = ? AND event = 'incident_resolved'
+                AND status = 'pending' AND blocked_until_open = 1
+            `
+          )
+          .bind(now.toISOString(), row.incident_id)
+          .run()
+      }
       emitObservabilityEvent(
         'info',
         'notification.delivered',
@@ -468,6 +590,20 @@ export async function dispatchPendingNotifications(
       )
     } catch (error) {
       const failure = await markNotificationFailure(database, row, error, now, claimId)
+      if (row.event === 'incident_opened' && failure.status === 'failed') {
+        await database
+          .prepare(
+            `
+              UPDATE notification_outbox
+              SET status = 'failed', blocked_until_open = 0,
+                  last_error = 'Opening notification was not confirmed; resolution was suppressed'
+              WHERE incident_id = ? AND event = 'incident_resolved'
+                AND status = 'pending' AND blocked_until_open = 1
+            `
+          )
+          .bind(row.incident_id)
+          .run()
+      }
       emitObservabilityEvent(
         'error',
         'notification.failed',

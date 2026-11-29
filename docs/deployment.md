@@ -8,7 +8,7 @@ Pulseflare deploys through GitHub Actions. The normal setup does not require Wra
 2. Create a Cloudflare API token.
 3. Add the Cloudflare values to GitHub secrets.
 4. Add the GitHub variable that enables deployment.
-5. Push to `main`.
+5. Push to the repository's default branch.
 
 The workflow finds or creates the D1 database, writes a temporary Wrangler config, applies the migrations, and deploys the Worker with static assets.
 
@@ -49,7 +49,7 @@ Add:
 
 ## Enable deployment
 
-Deployment is off by default, which prevents forks and development repositories from deploying by accident.
+Deployment is off by default, which prevents forks and development repositories from deploying by accident. The workflow verifies pull requests and pushes, but deploys only a push or manual run from the repository's current default branch. This avoids assuming that the default branch is named `main`.
 
 In GitHub, open `Settings` > `Secrets and variables` > `Actions` > `Variables`.
 
@@ -69,8 +69,7 @@ Leave `PULSEFLARE_ENABLE_DEPLOY` unset in repositories that should only test and
 
 ## First deploy
 
-Push to `main` or run the `Deploy Pulseflare` workflow manually from `main`.
-Both paths require `PULSEFLARE_ENABLE_DEPLOY=true`.
+Push to the repository's default branch or run the `Deploy Pulseflare` workflow manually from that branch. Both paths require `PULSEFLARE_ENABLE_DEPLOY=true`.
 
 The first deployment will:
 
@@ -85,12 +84,13 @@ The first deployment will:
 - verify `/api/health` reports the deployed commit SHA, the app root and its JavaScript asset load, and the public snapshot and incidents routes agree
 
 Public API responses are served through the Worker edge cache for up to
-30 seconds. `wrangler deploy` does not purge the Worker cache, so for up to
-half a minute after a deploy some visitors may receive the previous
-deployment's cached responses. The smoke check compares `snapshot` and
-`incidents` service lists, so a genuinely inconsistent deployment still fails;
-briefly stale-but-valid responses are accepted. Cache deletes are
-same-datacenter only, so other regions also rely on this short TTL window.
+30 seconds. `wrangler deploy` does not purge the Worker cache, so visitors may
+briefly receive cached data. The smoke check waits for a completed scheduler
+run from the deployed commit and requires both cached public routes to list the
+exact service IDs from the checked-in config. A scheduler run or cache entry
+from an older config cannot satisfy those checks when the service set changed.
+Cache deletes are same-datacenter only, so other regions also rely on this
+short TTL window.
 
 If `PULSEFLARE_BOOTSTRAP_TOKEN` is set, the workflow stores it as a Worker
 secret after deployment. A successful bootstrap request purges the cached

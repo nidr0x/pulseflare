@@ -176,8 +176,40 @@ describe('runConfiguredCheck', () => {
     ).resolves.toMatchObject({
       status: 'up',
       latencyMs: 42,
-      locationLabel: 'proxy',
+      locationLabel: expect.stringMatching(/^proxy:[0-9a-f]{16}$/),
     })
+  })
+
+  it('assigns a stable opaque location identity to each proxy target', async () => {
+    const first = await runConfiguredCheck(
+      {
+        type: 'http',
+        url: 'https://api.example.com/health',
+        probe: { kind: 'proxy', target: 'https://probe.example.com/first?token=secret' },
+      },
+      vi.fn(async () => Response.json({ status: 'up', reason: 'ok' }))
+    )
+    const firstAgain = await runConfiguredCheck(
+      {
+        type: 'http',
+        url: 'https://api.example.com/health',
+        probe: { kind: 'proxy', target: 'https://probe.example.com/first?token=secret' },
+      },
+      vi.fn(async () => Response.json({ status: 'up', reason: 'ok' }))
+    )
+    const second = await runConfiguredCheck(
+      {
+        type: 'http',
+        url: 'https://api.example.com/health',
+        probe: { kind: 'proxy', target: 'https://probe.example.com/second?token=secret' },
+      },
+      vi.fn(async () => Response.json({ status: 'up', reason: 'ok' }))
+    )
+
+    expect(first.locationLabel).toBe(firstAgain.locationLabel)
+    expect(second.locationLabel).not.toBe(first.locationLabel)
+    expect(first.locationLabel).not.toContain('secret')
+    expect(first.locationLabel).not.toContain('probe.example.com')
   })
 
   it('authenticates regional probes and applies the check timeout', async () => {
@@ -224,7 +256,7 @@ describe('runConfiguredCheck', () => {
         'https://probes.pulseflare.dev/run'
       )
     ).resolves.toEqual({
-      status: 'down',
+      status: 'unknown',
       reason: 'No shared remote probe token configured for region probe iad',
       locationLabel: 'region:iad',
     })
@@ -248,7 +280,7 @@ describe('runConfiguredCheck', () => {
         'probe-secret'
       )
     ).resolves.toEqual({
-      status: 'down',
+      status: 'unknown',
       reason: 'Remote probe returned an invalid status payload',
       locationLabel: 'region:iad',
     })
@@ -268,9 +300,27 @@ describe('runConfiguredCheck', () => {
         'probe-secret'
       )
     ).resolves.toMatchObject({
-      status: 'down',
+      status: 'unknown',
       reason: 'Response body exceeded 65536 byte limit',
     })
+  })
+
+  it('treats remote HTTP failures and transport errors as missing evidence', async () => {
+    const check = {
+      type: 'http' as const,
+      url: 'https://api.example.com/health',
+      probe: { kind: 'region' as const, target: 'iad' },
+    }
+
+    await expect(
+      runConfiguredCheck(check, vi.fn(async () => new Response('unauthorized', { status: 401 })) as typeof fetch,
+        undefined, 'https://probes.pulseflare.dev/run', 'token')
+    ).resolves.toMatchObject({ status: 'unknown', reason: 'Remote probe request failed with 401' })
+
+    await expect(
+      runConfiguredCheck(check, vi.fn(async () => { throw new Error('network timeout') }) as typeof fetch,
+        undefined, 'https://probes.pulseflare.dev/run', 'token')
+    ).resolves.toMatchObject({ status: 'unknown', reason: 'network timeout' })
   })
 
   it('routes regional checks through the shared remote probe endpoint', async () => {

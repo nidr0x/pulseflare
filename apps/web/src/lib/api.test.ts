@@ -22,6 +22,7 @@ const snapshot = {
       name: 'API',
       group: null,
       status: 'operational',
+      checkedAt: '2026-11-18T12:00:00.000Z',
       uptimePercentage: 100,
       latencyMs: 20,
       history: ['up'],

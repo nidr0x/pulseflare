@@ -19,6 +19,7 @@ const INCIDENTS_PAYLOAD = {
 }
 
 const EXPECTED_SHA = 'abc123'
+const EXPECTED_SERVICE_IDS = ['api']
 const ROOT_HTML = '<!doctype html><script type="module" src="/assets/app.js"></script>'
 
 function smokeFetcher(payloads) {
@@ -36,7 +37,18 @@ function smokeFetcher(payloads) {
 
     for (const [suffix, payload] of payloads) {
       if (url.endsWith(suffix)) {
-        return Response.json(suffix === '/api/health' ? { ...payload, gitSha: EXPECTED_SHA } : payload)
+        return Response.json(suffix === '/api/health'
+          ? {
+              ...payload,
+              gitSha: EXPECTED_SHA,
+              lastRun: {
+                ...(payload.lastRun ?? {}),
+                status: 'succeeded',
+                gitSha: EXPECTED_SHA,
+                servicesChecked: payload.lastRun?.servicesChecked ?? EXPECTED_SERVICE_IDS.length,
+              },
+            }
+          : payload)
       }
     }
 
@@ -51,13 +63,18 @@ describe('runSmokeChecks', () => {
     await runSmokeChecks({
       baseUrl: 'https://status.example.com',
       expectedSha: EXPECTED_SHA,
+      expectedServiceIds: EXPECTED_SERVICE_IDS,
       maxAttempts: 1,
       fetcher: async (input, init) => {
         const url = String(input)
         calls.push(url)
 
         if (url.endsWith('/api/health')) {
-          return Response.json({ status: 'ok', gitSha: EXPECTED_SHA, lastRun: { status: 'succeeded' } })
+          return Response.json({
+            status: 'ok',
+            gitSha: EXPECTED_SHA,
+            lastRun: { status: 'succeeded', gitSha: EXPECTED_SHA, servicesChecked: 1 },
+          })
         }
 
         if (url.endsWith('/')) {
@@ -95,6 +112,7 @@ describe('runSmokeChecks', () => {
       runSmokeChecks({
         baseUrl: 'https://status.example.com',
         expectedSha: EXPECTED_SHA,
+        expectedServiceIds: EXPECTED_SERVICE_IDS,
         maxAttempts: 2,
         retryDelayMs: 0,
         fetcher: async () => Response.json({ status: 'degraded' }, { status: 503 }),
@@ -103,11 +121,12 @@ describe('runSmokeChecks', () => {
     )
   })
 
-  it('fails when the snapshot and incidents views list different services', async () => {
+  it('fails when a cached public service list differs from the checked-in config', async () => {
     await assert.rejects(
       runSmokeChecks({
         baseUrl: 'https://status.example.com',
         expectedSha: EXPECTED_SHA,
+        expectedServiceIds: EXPECTED_SERVICE_IDS,
         maxAttempts: 1,
         fetcher: smokeFetcher([
           ['/api/health', { status: 'ok' }],
@@ -115,7 +134,7 @@ describe('runSmokeChecks', () => {
           ['/api/public/incidents', { ...INCIDENTS_PAYLOAD, services: [] }],
         ]),
       }),
-      /list different services/
+      /Incidents service IDs.*do not match the checked-in config/
     )
   })
 
@@ -124,6 +143,7 @@ describe('runSmokeChecks', () => {
       runSmokeChecks({
         baseUrl: 'https://status.example.com',
         expectedSha: EXPECTED_SHA,
+        expectedServiceIds: EXPECTED_SERVICE_IDS,
         maxAttempts: 1,
         fetcher: smokeFetcher([
           ['/api/health', { status: 'ok' }],
@@ -140,6 +160,7 @@ describe('runSmokeChecks', () => {
       runSmokeChecks({
         baseUrl: 'https://status.example.com',
         expectedSha: EXPECTED_SHA,
+        expectedServiceIds: EXPECTED_SERVICE_IDS,
         maxAttempts: 1,
         fetcher: async () => Response.json({ status: 'ok', gitSha: 'old-sha' }),
       }),
@@ -152,15 +173,54 @@ describe('runSmokeChecks', () => {
       runSmokeChecks({
         baseUrl: 'https://status.example.com',
         expectedSha: EXPECTED_SHA,
+        expectedServiceIds: EXPECTED_SERVICE_IDS,
         maxAttempts: 1,
         fetcher: async (input) => {
           const url = String(input)
-          if (url.endsWith('/api/health')) return Response.json({ status: 'ok', gitSha: EXPECTED_SHA })
+          if (url.endsWith('/api/health')) return Response.json({
+            status: 'ok',
+            gitSha: EXPECTED_SHA,
+            lastRun: { status: 'succeeded', gitSha: EXPECTED_SHA, servicesChecked: 1 },
+          })
           if (url.endsWith('/')) return new Response(ROOT_HTML, { headers: { 'content-type': 'text/html' } })
           return new Response(null, { status: 404 })
         },
       }),
       /JavaScript asset returned HTTP 404/
+    )
+  })
+
+  it('requires a completed scheduler run from the expected SHA', async () => {
+    await assert.rejects(
+      runSmokeChecks({
+        baseUrl: 'https://status.example.com',
+        expectedSha: EXPECTED_SHA,
+        expectedServiceIds: EXPECTED_SERVICE_IDS,
+        maxAttempts: 1,
+        fetcher: async () => Response.json({
+          status: 'ok',
+          gitSha: EXPECTED_SHA,
+          lastRun: { status: 'succeeded', gitSha: 'old-sha', servicesChecked: 1 },
+        }),
+      }),
+      /scheduler run.*expected SHA abc123/i
+    )
+  })
+
+  it('rejects public service lists that do not match the checked-in config', async () => {
+    await assert.rejects(
+      runSmokeChecks({
+        baseUrl: 'https://status.example.com',
+        expectedSha: EXPECTED_SHA,
+        expectedServiceIds: ['api', 'worker'],
+        maxAttempts: 1,
+        fetcher: smokeFetcher([
+          ['/api/health', { status: 'ok', lastRun: { status: 'succeeded', gitSha: EXPECTED_SHA, servicesChecked: 2 } }],
+          ['/api/public/snapshot', SNAPSHOT_PAYLOAD],
+          ['/api/public/incidents', INCIDENTS_PAYLOAD],
+        ]),
+      }),
+      /Snapshot service IDs.*do not match the checked-in config/
     )
   })
 })

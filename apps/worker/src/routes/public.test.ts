@@ -193,6 +193,28 @@ describe('/api/public/snapshot', () => {
           }
         }
 
+        if (query.includes('FROM daily_service_rollups')) {
+          return {
+            bind() {
+              return {
+                async all() {
+                  return {
+                    results: [
+                      {
+                        service_id: 'api',
+                        day: '2026-04-25',
+                        up_count: 0,
+                        down_count: 1,
+                        unknown_count: 0,
+                      },
+                    ],
+                  }
+                },
+              }
+            },
+          }
+        }
+
         if (query.includes('FROM daily_check_rollups')) {
           return {
             bind() {
@@ -205,6 +227,7 @@ describe('/api/public/snapshot', () => {
                         day: '2026-04-25',
                         up_count: 1,
                         down_count: 1,
+                        unknown_count: 0,
                         location_label: 'region:iad',
                         last_latency_ms: 731,
                       },
@@ -282,8 +305,8 @@ describe('/api/public/snapshot', () => {
       checkedAt: '2026-04-25T08:01:00.000Z',
     })
     expect(payload.services[0]).toMatchObject({
-      uptimePercentage: 50,
-      history: expect.arrayContaining(['degraded']),
+      uptimePercentage: 0,
+      history: expect.arrayContaining(['down']),
         latencyMs: 731,
         locations: [{ label: 'iad', uptimePercentage: 50, latencyMs: 731 }],
     })
@@ -323,7 +346,8 @@ describe('/api/public/services', () => {
   function createSnapshotDatabase(
     snapshot: { updated_at: string; payload_json: string } | null,
     statuses: Array<Record<string, unknown>>,
-    rollups: Array<Record<string, unknown>> = []
+    rollups: Array<Record<string, unknown>> = [],
+    serviceRollups: Array<Record<string, unknown>> = []
   ) {
     const queries: string[] = []
     return {
@@ -332,6 +356,9 @@ describe('/api/public/services', () => {
         queries.push(query)
         if (query.includes('FROM snapshot_state')) {
           return { async first() { return snapshot } }
+        }
+        if (query.includes('FROM daily_service_rollups')) {
+          return { bind() { return { async all() { return { results: serviceRollups } } } } }
         }
         if (query.includes('FROM daily_check_rollups')) {
           return { bind() { return { async all() { return { results: rollups } } } } }
@@ -382,6 +409,28 @@ describe('/api/public/services', () => {
       prepare(query: string) {
         if (query.includes('FROM snapshot_state')) {
           return { async first() { return null } }
+        }
+
+        if (query.includes('FROM daily_service_rollups')) {
+          return {
+            bind() {
+              return {
+                async all() {
+                  return {
+                    results: [
+                      {
+                        service_id: 'api',
+                        day: '2026-04-18',
+                        up_count: 0,
+                        down_count: 1,
+                        unknown_count: 0,
+                      },
+                    ],
+                  }
+                },
+              }
+            },
+          }
         }
 
         if (query.includes('FROM daily_check_rollups')) {
@@ -467,6 +516,7 @@ describe('/api/public/services', () => {
           name: 'Old API name',
           group: 'Old group',
           status: 'operational',
+          checkedAt: '2026-04-25T08:00:00.000Z',
           uptimePercentage: 99,
           latencyMs: 42,
           history: ['up'],
@@ -478,6 +528,7 @@ describe('/api/public/services', () => {
           name: 'Old Blog name',
           group: 'Old group',
           status: 'outage',
+          checkedAt: '2026-04-25T08:04:00.000Z',
           uptimePercentage: 100,
           latencyMs: 12,
           history: ['up'],
@@ -549,12 +600,16 @@ describe('/api/public/services', () => {
         day: '2026-04-26',
         up_count: 1,
         down_count: 0,
+        unknown_count: 0,
         location_label: 'iad',
         last_latency_ms: 42,
       },
     ]
-    const servicesDatabase = createSnapshotDatabase(snapshot, statuses, rollups)
-    const snapshotDatabase = createSnapshotDatabase(snapshot, statuses, rollups)
+    const serviceRollups = [
+      { service_id: 'api', day: '2026-04-26', up_count: 1, down_count: 0, unknown_count: 0 },
+    ]
+    const servicesDatabase = createSnapshotDatabase(snapshot, statuses, rollups, serviceRollups)
+    const snapshotDatabase = createSnapshotDatabase(snapshot, statuses, rollups, serviceRollups)
 
     const servicesResponse = await publicRequest('services', servicesDatabase)
     const snapshotResponse = await publicRequest('snapshot', snapshotDatabase)
@@ -834,12 +889,19 @@ describe('/api/health', () => {
     }
   }
 
-  function run(id: string, status: string, startedAt: string, finishedAt: string | null) {
+  function run(
+    id: string,
+    status: string,
+    startedAt: string,
+    finishedAt: string | null,
+    gitSha: string | null = null
+  ) {
     return {
       id,
       started_at: startedAt,
       finished_at: finishedAt,
       status,
+      git_sha: gitSha,
       services_checked: 1,
       up_count: 1,
       down_count: 0,
@@ -882,6 +944,7 @@ describe('/api/health', () => {
         status: 'succeeded',
         startedAt: '2026-04-25T08:00:00.000Z',
         finishedAt: '2026-04-25T08:01:00.000Z',
+        gitSha: null,
         servicesChecked: 1,
       },
     })
@@ -891,12 +954,16 @@ describe('/api/health', () => {
     vi.setSystemTime(new Date('2026-04-25T08:03:00.000Z'))
 
     const response = await requestHealth(
-      [run('success-1', 'succeeded', '2026-04-25T08:00:00.000Z', '2026-04-25T08:01:00.000Z')],
+      [run('success-1', 'succeeded', '2026-04-25T08:00:00.000Z', '2026-04-25T08:01:00.000Z', 'abc123')],
       'abc123'
     )
 
     expect(response.headers.get('cache-control')).toBe('no-store')
-    await expect(response.json()).resolves.toMatchObject({ status: 'ok', gitSha: 'abc123' })
+    await expect(response.json()).resolves.toMatchObject({
+      status: 'ok',
+      gitSha: 'abc123',
+      lastRun: { gitSha: 'abc123', status: 'succeeded' },
+    })
   })
 
   it('returns 503 when the latest completed run failed', async () => {
