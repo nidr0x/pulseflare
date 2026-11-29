@@ -1,15 +1,24 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="title">
   <title id="title">Pulseflare icon</title>
+  <defs>
+    <linearGradient id="pulseflare-signal" x1="30" y1="77" x2="112" y2="41" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#fb7185" />
+      <stop offset="1" stop-color="#f97316" />
+    </linearGradient>
+  </defs>
   <rect width="128" height="128" rx="28" fill="#111827" />
-  <svg
-    x="8"
-    y="34"
-    width="112"
-    height="60"
-    viewBox="20 280 1214 630"
-    preserveAspectRatio="xMidYMid meet"
-    overflow="hidden"
-  >
-    <image href="./pulseflare-mark.png" x="0" y="0" width="1254" height="1254" />
-  </svg>
+  <g transform="translate(16 16)">
+    <path
+      d="M13 61h15l10-20 12 34 13-28h13l8-16"
+      fill="none"
+      stroke="url(#pulseflare-signal)"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      stroke-width="8"
+    />
+    <path
+      d="M84 11c2.5 6.7 4.3 8.5 11 11-6.7 2.5-8.5 4.3-11 11-2.5-6.7-4.3-8.5-11-11 6.7-2.5 8.5-4.3 11-11Z"
+      fill="#f97316"
+    />
+  </g>
 </svg>

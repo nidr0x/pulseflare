@@ -1,18 +1,26 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 96" role="img" aria-labelledby="title">
   <title id="title">Pulseflare</title>
-  <svg
-    x="0"
-    y="18"
-    width="112"
-    height="60"
-    viewBox="20 280 1214 630"
-    preserveAspectRatio="xMidYMid meet"
-    overflow="hidden"
-  >
-    <image href="./pulseflare-mark.png" x="0" y="0" width="1254" height="1254" />
-  </svg>
+  <defs>
+    <linearGradient id="pulseflare-signal" x1="14" y1="61" x2="84" y2="31" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#fb7185" />
+      <stop offset="1" stop-color="#f97316" />
+    </linearGradient>
+  </defs>
+  <rect width="96" height="96" rx="24" fill="#111827" />
+  <path
+    d="M13 61h15l10-20 12 34 13-28h13l8-16"
+    fill="none"
+    stroke="url(#pulseflare-signal)"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    stroke-width="8"
+  />
+  <path
+    d="M84 11c2.5 6.7 4.3 8.5 11 11-6.7 2.5-8.5 4.3-11 11-2.5-6.7-4.3-8.5-11-11 6.7-2.5 8.5-4.3 11-11Z"
+    fill="#f97316"
+  />
   <text
-    x="130"
+    x="122"
     y="61"
     fill="#111827"
     font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
