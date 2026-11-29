@@ -1,10 +1,13 @@
-import { memo } from 'react'
+import { memo, useEffect, useState } from 'react'
 
 import type { ServiceRecord, SnapshotLoadState, UptimeWindowState } from '../lib/api'
+import { scheduleUtcDayChange } from '../lib/utc-day'
 
 type ServiceGroupListProps = {
   services: ServiceRecord[]
   loadState?: SnapshotLoadState
+  staleAfterMinutes?: number
+  now?: number
 }
 
 function areServiceRecordsEqual(left: ServiceRecord, right: ServiceRecord): boolean {
@@ -13,6 +16,7 @@ function areServiceRecordsEqual(left: ServiceRecord, right: ServiceRecord): bool
     left.name === right.name &&
     left.group === right.group &&
     left.status === right.status &&
+    left.checkedAt === right.checkedAt &&
     left.uptimePercentage === right.uptimePercentage &&
     left.latencyMs === right.latencyMs &&
     left.notes === right.notes &&
@@ -43,9 +47,12 @@ function areServiceGroupListPropsEqual(previous: ServiceGroupListProps, next: Se
       return nextService !== undefined && areServiceRecordsEqual(service, nextService)
     })
 
-  if (!servicesEqual) return false
-
-  return previous.services.length > 0 || previous.loadState === next.loadState
+  return (
+    servicesEqual &&
+    previous.loadState === next.loadState &&
+    previous.staleAfterMinutes === next.staleAfterMinutes &&
+    previous.now === next.now
+  )
 }
 
 function formatState(state: ServiceRecord['status']): string {
@@ -80,6 +87,13 @@ function formatHistoryDate(value: string): string {
   }).format(new Date(`${value}T12:00:00Z`))
 }
 
+function formatRegionalChecksLabel(day: string | undefined, today: string): string {
+  if (!day) return 'Regional checks (UTC)'
+  return day === today
+    ? 'Regional checks today (UTC)'
+    : `Regional checks ${formatHistoryDate(day)} (UTC)`
+}
+
 function formatShortDate(value: string | undefined): string {
   if (!value) return 'Unknown date'
   return new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' }).format(
@@ -100,7 +114,24 @@ function summarizeHistory(history: UptimeWindowState[]): Record<UptimeWindowStat
 export const ServiceGroupList = memo(function ServiceGroupList({
   services,
   loadState = 'ready',
+  staleAfterMinutes = 5,
+  now,
 }: ServiceGroupListProps) {
+  const [todayUtc, setTodayUtc] = useState(() => new Date().toISOString().slice(0, 10))
+  const [clockNow, setClockNow] = useState(() => now ?? Date.now())
+
+  useEffect(() => scheduleUtcDayChange(setTodayUtc), [])
+
+  useEffect(() => {
+    if (now !== undefined) {
+      setClockNow(now)
+      return
+    }
+
+    const intervalId = window.setInterval(() => setClockNow(Date.now()), 30_000)
+    return () => window.clearInterval(intervalId)
+  }, [now])
+
   const groups = Array.from(
     services.reduce((map, service) => {
       const key = service.group ?? 'Other'
@@ -121,7 +152,10 @@ export const ServiceGroupList = memo(function ServiceGroupList({
           <p className="eyebrow">Live status</p>
           <h2>Uptime over the last 90 days</h2>
         </div>
-        <p>Each row shows current state, median regional response time, and a compact uptime timeline.</p>
+        <p>
+          Each row shows current state, median regional response time, and a compact uptime timeline.{' '}
+          Regional colors summarize checks for the labeled UTC day; uptime covers the displayed history.
+        </p>
       </div>
 
       <div className="service-groups">
@@ -135,6 +169,22 @@ export const ServiceGroupList = memo(function ServiceGroupList({
             <ul className="service-list service-list--stacked" role="list">
               {groupServices.map((service) => {
                 const locations = service.locations ?? []
+                const regionalChecksLabel = formatRegionalChecksLabel(service.historyDays?.at(-1), todayUtc)
+                const checkedAt = service.checkedAt
+                const checkedAtMs = checkedAt ? Date.parse(checkedAt) : Number.NaN
+                const isStale =
+                  !Number.isFinite(checkedAtMs) || clockNow - checkedAtMs > staleAfterMinutes * 60_000
+                const status = loadState === 'error' || isStale ? 'unknown' : service.status
+                const notes =
+                  loadState === 'error'
+                    ? checkedAt
+                      ? `Live status unavailable; last checked ${checkedAt}`
+                      : 'Live status unavailable; waiting for the first check'
+                    : isStale
+                      ? checkedAt
+                        ? `Status data is stale; last checked ${checkedAt}`
+                        : 'Waiting for first check'
+                      : service.notes
 
                 return (
                   <li className="service-row" key={service.id}>
@@ -147,8 +197,8 @@ export const ServiceGroupList = memo(function ServiceGroupList({
                           {service.uptimePercentage === null ? '--' : formatUptime(service.uptimePercentage)}
                         </strong>
                         <span>{service.latencyMs === null ? '--' : `${service.latencyMs} ms median`}</span>
-                        <span className={`service-badge service-badge--${service.status}`}>
-                          {formatState(service.status)}
+                          <span className={`service-badge service-badge--${status}`}>
+                          {formatState(status)}
                         </span>
                       </div>
                     </div>
@@ -210,8 +260,8 @@ export const ServiceGroupList = memo(function ServiceGroupList({
                     })()}
 
                     {locations.length > 0 ? (
-                      <div aria-label={`${service.name} regional health`} className="service-locations">
-                        <span className="service-locations__label">Regional health</span>
+                      <div role="group" aria-label={`${service.name} ${regionalChecksLabel}`} className="service-locations">
+                        <span className="service-locations__label">{regionalChecksLabel}</span>
                         {locations.map((location) => {
                           const latestState = location.history.at(-1) ?? 'unknown'
 
@@ -233,7 +283,7 @@ export const ServiceGroupList = memo(function ServiceGroupList({
                       </div>
                     ) : null}
 
-                    <p className="service-row__notes">{service.notes}</p>
+                    <p className="service-row__notes">{notes}</p>
                   </li>
                 )
               })}

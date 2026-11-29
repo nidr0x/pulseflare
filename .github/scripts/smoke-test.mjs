@@ -122,6 +122,7 @@ function serviceIds(payload) {
 export async function runSmokeChecks({
   baseUrl,
   expectedSha,
+  expectedServiceIds,
   fetcher = globalThis.fetch,
   maxAttempts = DEFAULT_MAX_ATTEMPTS,
   retryDelayMs = DEFAULT_RETRY_DELAY_MS,
@@ -143,6 +144,14 @@ export async function runSmokeChecks({
   if (typeof expectedSha !== 'string' || expectedSha.length === 0) {
     throw new Error('expectedSha is required')
   }
+  if (
+    !Array.isArray(expectedServiceIds) ||
+    expectedServiceIds.some((id) => typeof id !== 'string' || id.length === 0) ||
+    new Set(expectedServiceIds).size !== expectedServiceIds.length
+  ) {
+    throw new Error('expectedServiceIds must be an array of unique service IDs')
+  }
+  const sortedExpectedServiceIds = [...expectedServiceIds].sort()
 
   let lastError
 
@@ -150,15 +159,34 @@ export async function runSmokeChecks({
     try {
       const health = await fetchJson(healthUrl, fetcher)
 
-      if (isRecord(health) && health.status === 'ok' && health.gitSha === expectedSha) {
+      const schedulerRun = isRecord(health) && isRecord(health.lastRun) ? health.lastRun : null
+      const healthShaMatches = isRecord(health) && health.gitSha === expectedSha
+      const schedulerShaMatches = schedulerRun?.gitSha === expectedSha
+      const schedulerServiceCountMatches = schedulerRun?.servicesChecked === expectedServiceIds.length
+      if (
+        isRecord(health) &&
+        health.status === 'ok' &&
+        healthShaMatches &&
+        schedulerRun?.status === 'succeeded' &&
+        schedulerShaMatches &&
+        schedulerServiceCountMatches
+      ) {
         lastError = undefined
         break
       }
 
       lastError = new Error(
-        isRecord(health) && health.status === 'ok'
+        isRecord(health) && health.status === 'ok' && !healthShaMatches
           ? `Health endpoint reported SHA ${String(health.gitSha)}, expected SHA ${expectedSha}`
-          : 'Health endpoint reported a non-ready status'
+          : isRecord(health) && health.status === 'ok' && schedulerRun && !schedulerShaMatches
+            ? `Latest scheduler run reported SHA ${String(schedulerRun.gitSha)}, expected SHA ${expectedSha}`
+            : isRecord(health) && health.status === 'ok' && !schedulerRun
+              ? 'Health endpoint did not report a completed scheduler run'
+              : isRecord(health) && health.status === 'ok' && schedulerRun && schedulerRun.status !== 'succeeded'
+                ? `Latest scheduler run status is ${String(schedulerRun.status)}, expected succeeded`
+                : isRecord(health) && health.status === 'ok' && schedulerRun && !schedulerServiceCountMatches
+                  ? `Latest scheduler run checked ${String(schedulerRun.servicesChecked)} services, expected ${expectedServiceIds.length}`
+                  : 'Health endpoint reported a non-ready status'
       )
     } catch (error) {
       lastError = error instanceof Error ? error : new Error('Health request failed')
@@ -212,6 +240,26 @@ export async function runSmokeChecks({
   // deployment is inconsistent.
   const snapshotServiceIds = serviceIds(snapshot)
   const incidentsServiceIds = serviceIds(incidents)
+  snapshotServiceIds.sort()
+  incidentsServiceIds.sort()
+
+  if (
+    snapshotServiceIds.length !== sortedExpectedServiceIds.length ||
+    snapshotServiceIds.some((id, index) => id !== sortedExpectedServiceIds[index])
+  ) {
+    throw new Error(
+      `Snapshot service IDs ${JSON.stringify(snapshotServiceIds)} do not match the checked-in config ${JSON.stringify(sortedExpectedServiceIds)}`
+    )
+  }
+
+  if (
+    incidentsServiceIds.length !== sortedExpectedServiceIds.length ||
+    incidentsServiceIds.some((id, index) => id !== sortedExpectedServiceIds[index])
+  ) {
+    throw new Error(
+      `Incidents service IDs ${JSON.stringify(incidentsServiceIds)} do not match the checked-in config ${JSON.stringify(sortedExpectedServiceIds)}`
+    )
+  }
 
   if (snapshotServiceIds.length !== incidentsServiceIds.length) {
     throw new Error(
@@ -235,9 +283,17 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
     throw new Error('Missing required environment variable: PULSEFLARE_HEALTHCHECK_URL')
   }
 
+  let expectedServiceIds
+  try {
+    expectedServiceIds = JSON.parse(process.env.PULSEFLARE_EXPECTED_SERVICE_IDS ?? 'null')
+  } catch {
+    throw new Error('PULSEFLARE_EXPECTED_SERVICE_IDS must be a JSON array')
+  }
+
   await runSmokeChecks({
     baseUrl: process.env.PULSEFLARE_HEALTHCHECK_URL,
     expectedSha: process.env.PULSEFLARE_EXPECTED_SHA,
+    expectedServiceIds,
   })
   console.log('Live deployment smoke checks passed')
 }

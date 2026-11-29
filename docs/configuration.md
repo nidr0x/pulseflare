@@ -43,7 +43,7 @@ Services to monitor. Each service includes:
 - `id`: required stable identifier
 - `name`: required display name
 - `group`: optional visual grouping label
-- `failurePolicy`: optional regional aggregation policy; defaults to `'all'`, or set to `'majority'` to keep the service up when strictly more than half of probe locations pass
+- `failurePolicy`: optional regional aggregation policy; defaults to `'all'`, or set to `'majority'` to keep the service up when strictly more than half of configured probe locations pass. Unknown locations remain in that denominator; if neither up nor down has a strict majority, the service result is unknown.
 - `impact`: optional incident impact label (`'minor'` or `'major'`); defaults to `'minor'`
 - `failureThreshold`: optional consecutive failures required to open an incident; defaults to `2`
 - `recoveryThreshold`: optional consecutive successes required to resolve an incident; defaults to `2`
@@ -74,6 +74,18 @@ run concurrently. Delivery is at least once: if a provider processes a request
 but its acknowledgement is lost, the retry can deliver it again. Each request
 includes the stable `X-Pulseflare-Delivery-Id` outbox ID so receivers can
 deduplicate retries. A configured header with that name is preserved.
+
+Maintenance suppression is tracked separately for each provider. If an outage
+opens during maintenance, its opening event stays queued but suppressed. The
+Worker releases it after maintenance when a later check still confirms the
+service is down. If the service recovers before that, no opening or resolution
+is sent to a provider that never received the opening. Providers that already
+received an opening still receive the resolution, including when recovery
+happens during maintenance. A resolution waits behind an opening retry for the
+same provider; if all opening attempts fail without confirmation, the
+resolution is suppressed. A timeout can be ambiguous because the receiver may
+have processed the event before the acknowledgement was lost, so receivers
+should use the stable delivery ID to deduplicate retries.
 
 At the top level, `staleAfterMinutes` sets how long the public page treats the
 latest check as current. `retentionDays` sets how long historical D1 data stays;
@@ -172,13 +184,22 @@ At runtime:
 - `region` sends the check to the shared remote probe endpoint configured with `PULSEFLARE_REMOTE_PROBE_URL`
 - `proxy` sends the check to the full HTTP(S) URL stored in `probe.target`
 
+Remote probe infrastructure failures are recorded as unknown evidence: missing
+regional configuration, a non-2xx response, timeout, or invalid JSON do not
+count as a target outage and do not consume failure or recovery streaks. For a
+location with multiple checks, any confirmed target failure makes the location
+down; otherwise, an unknown check makes it unknown. Under `all`, any down
+location makes the service down and any remaining unknown locations make it
+unknown. Under `majority`, up or down is reported only when that state has a
+strict majority of configured locations; otherwise the service is unknown.
+
 Remote probe requests use JSON `POST` calls with the original `check` and `probe` values. Regional requests use a `Bearer` token from the `PULSEFLARE_REMOTE_PROBE_TOKEN` Worker secret and require an HTTPS endpoint. The response must be JSON with:
 
 - `status`: `up` or `down`
 - `reason`: string
 - optional `latencyMs`: non-negative integer no greater than 10 minutes
 
-Check history records the probe location. Regional labels are shown in the public snapshot as safe location summaries; proxy URLs are never returned to the public API.
+Check history records the probe location. Regional labels are shown in the public snapshot as safe location summaries; proxy locations use a stable opaque identifier, and proxy URLs are never returned to the public API.
 
 ## Full example
 

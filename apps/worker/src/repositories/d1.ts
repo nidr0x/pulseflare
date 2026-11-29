@@ -34,6 +34,7 @@ export type SchedulerRunRecord = {
   id: string
   startedAt: string
   finishedAt: string | null
+  gitSha: string | null
   status: 'running' | 'succeeded' | 'failed'
   servicesChecked: number
   upCount: number
@@ -57,7 +58,16 @@ type DailyCheckRollupD1Row = {
   location_label: string
   up_count: number
   down_count: number
+  unknown_count: number
   last_latency_ms: number | null
+}
+
+type DailyServiceRollupD1Row = {
+  service_id: string
+  day: string
+  up_count: number
+  down_count: number
+  unknown_count: number
 }
 
 type D1Result<T> = {
@@ -79,6 +89,7 @@ type SchedulerRunD1Row = {
   id: string
   started_at: string
   finished_at: string | null
+  git_sha: string | null
   status: string
   services_checked: number
   up_count: number
@@ -91,7 +102,7 @@ function mapCurrentStatus(currentStatus: string | null): PublicServiceStatusReco
     return 'unknown'
   }
 
-  if (currentStatus === 'up' || currentStatus === 'down') {
+  if (currentStatus === 'up' || currentStatus === 'down' || currentStatus === 'unknown') {
     return currentStatus
   }
 
@@ -138,13 +149,14 @@ function getHistoryDays(now: Date, days: number): string[] {
   })
 }
 
-type DayCounts = { up: number; down: number }
+type DayCounts = { up: number; down: number; unknown: number }
 type DayHistory = Map<string, DayCounts>
 
-function addDayCounts(days: DayHistory, day: string, up: number, down: number): void {
-  const counts = days.get(day) ?? { up: 0, down: 0 }
+function addDayCounts(days: DayHistory, day: string, up: number, down: number, unknown = 0): void {
+  const counts = days.get(day) ?? { up: 0, down: 0, unknown: 0 }
   counts.up += up
   counts.down += down
+  counts.unknown += unknown
   days.set(day, counts)
 }
 
@@ -165,9 +177,18 @@ function summarizeDayHistory(
 
     successfulChecks += counts.up
     totalChecks += counts.up + counts.down
+    const observedChecks = counts.up + counts.down
+
+    if (observedChecks === 0) {
+      return 'unknown' as const
+    }
+
+    if (counts.down === 0 && counts.unknown === 0) {
+      return 'up' as const
+    }
 
     if (counts.down === 0) {
-      return 'up' as const
+      return 'unknown' as const
     }
 
     return counts.up === 0 ? ('down' as const) : ('degraded' as const)
@@ -211,8 +232,9 @@ export async function getPublicServiceHistory(
   const dayKeys = getHistoryDays(now, days)
   const cutoff = dayKeys[0]
   const startedAt = performance.now()
-  const result = (await database
-    .prepare(
+  const [locationResult, serviceResult] = await Promise.all([
+    database
+      .prepare(
       `
         SELECT daily_check_rollups.service_id, daily_check_rollups.day,
                daily_check_rollups.location_label, daily_check_rollups.up_count,
@@ -222,22 +244,41 @@ export async function getPublicServiceHistory(
         WHERE services.is_active = 1 AND daily_check_rollups.day >= ?
         ORDER BY daily_check_rollups.day DESC, daily_check_rollups.location_label ASC
       `
-    )
-    .bind(cutoff)
-    .all()) as D1Result<DailyCheckRollupD1Row>
+      )
+      .bind(cutoff)
+      .all() as Promise<D1Result<DailyCheckRollupD1Row>>,
+    database
+      .prepare(
+        `
+          SELECT daily_service_rollups.service_id, daily_service_rollups.day,
+                 daily_service_rollups.up_count, daily_service_rollups.down_count,
+                 daily_service_rollups.unknown_count
+          FROM daily_service_rollups
+          JOIN services ON services.id = daily_service_rollups.service_id
+          WHERE services.is_active = 1 AND daily_service_rollups.day >= ?
+          ORDER BY daily_service_rollups.day DESC
+        `
+      )
+      .bind(cutoff)
+      .all() as Promise<D1Result<DailyServiceRollupD1Row>>,
+  ])
+  const locationRows = locationResult.results ?? []
+  const serviceRows = serviceResult.results ?? []
+  const rowsReadValues = [locationResult.meta?.rows_read, serviceResult.meta?.rows_read].filter(
+    (value): value is number => typeof value === 'number'
+  )
   onQueryMetrics?.({
     durationMs: performance.now() - startedAt,
-    ...(typeof result.meta?.rows_read === 'number' ? { rowsRead: result.meta.rows_read } : {}),
+    ...(rowsReadValues.length > 0 ? { rowsRead: rowsReadValues.reduce((sum, value) => sum + value, 0) } : {}),
   })
 
   const grouped = new Map<
     string,
-    { aggregate: DayHistory; locations: Map<string, { days: DayHistory; latencyMs: number | null }> }
+    { locations: Map<string, { days: DayHistory; latencyMs: number | null }> }
   >()
 
-  for (const row of result.results ?? []) {
+  for (const row of locationRows) {
     const serviceHistory = grouped.get(row.service_id) ?? {
-      aggregate: new Map<string, DayCounts>(),
       locations: new Map<string, { days: DayHistory; latencyMs: number | null }>(),
     }
     const locationLabel = row.location_label?.trim() || 'default'
@@ -246,8 +287,7 @@ export async function getPublicServiceHistory(
       latencyMs: null,
     }
 
-    addDayCounts(serviceHistory.aggregate, row.day, row.up_count, row.down_count)
-    addDayCounts(location.days, row.day, row.up_count, row.down_count)
+    addDayCounts(location.days, row.day, row.up_count, row.down_count, row.unknown_count ?? 0)
     if (location.latencyMs === null && row.last_latency_ms !== null) {
       location.latencyMs = row.last_latency_ms
     }
@@ -255,9 +295,16 @@ export async function getPublicServiceHistory(
     grouped.set(row.service_id, serviceHistory)
   }
 
+  const serviceHistoryById = new Map<string, DayHistory>()
+  for (const row of serviceRows) {
+    const serviceHistory = serviceHistoryById.get(row.service_id) ?? new Map<string, DayCounts>()
+    addDayCounts(serviceHistory, row.day, row.up_count, row.down_count, row.unknown_count)
+    serviceHistoryById.set(row.service_id, serviceHistory)
+  }
+
   return new Map(
     [...grouped.entries()].map(([serviceId, serviceHistory]) => {
-      const aggregate = summarizeDayHistory(dayKeys, serviceHistory.aggregate)
+      const aggregate = summarizeDayHistory(dayKeys, serviceHistoryById.get(serviceId) ?? new Map())
       const locations = [...serviceHistory.locations.entries()]
         .map(([label, location]) => ({
           label: mapPublicLocationLabel(label),
@@ -410,7 +457,7 @@ export async function getLatestCompletedSchedulerRun(database: D1Database): Prom
   const result = (await database
     .prepare(
       `
-        SELECT id, started_at, finished_at, status, services_checked, up_count, down_count, error_message
+        SELECT id, started_at, finished_at, git_sha, status, services_checked, up_count, down_count, error_message
         FROM scheduler_runs
         WHERE status IN ('succeeded', 'failed')
         ORDER BY finished_at DESC
@@ -431,6 +478,7 @@ export async function getLatestCompletedSchedulerRun(database: D1Database): Prom
     id: result.id,
     startedAt: result.started_at,
     finishedAt: result.finished_at,
+    gitSha: result.git_sha ?? null,
     status: result.status,
     servicesChecked: result.services_checked,
     upCount: result.up_count,

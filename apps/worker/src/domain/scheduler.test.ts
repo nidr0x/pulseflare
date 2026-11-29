@@ -17,7 +17,8 @@ type ServiceRow = {
 
 type StatusRow = {
   service_id: string
-  current_status: 'up' | 'down'
+  current_status: 'up' | 'down' | 'unknown'
+  last_known_status?: 'up' | 'down' | null
   latest_reason: string | null
   checked_at: string
   failing_since?: string | null
@@ -54,8 +55,16 @@ function createFakeDatabase(initial?: {
       locationLabel: string
       upCount: number
       downCount: number
+      unknownCount: number
       latencyMs: number | null
       latencyAt: string | null
+    }>,
+    dailyServiceRollups: [] as Array<{
+      serviceId: string
+      day: string
+      upCount: number
+      downCount: number
+      unknownCount: number
     }>,
     lastPrunedAt: null as string | null,
     pruneRuns: 0,
@@ -87,6 +96,7 @@ function createFakeDatabase(initial?: {
                   return {
                     service_id: service.id,
                     current_status: status?.current_status ?? null,
+                    last_known_status: status?.last_known_status ?? status?.current_status ?? null,
                     failing_since: status?.failing_since ?? null,
                     failure_count: status?.failure_count ?? null,
                     recovery_count: status?.recovery_count ?? null,
@@ -119,7 +129,17 @@ function createFakeDatabase(initial?: {
           return {
             async all() {
               if (query.includes('FROM notification_outbox')) {
-                return { results: state.notifications }
+                const incidentId = query.includes('event = \'incident_opened\'') ? args[0] : undefined
+                const candidates = incidentId
+                  ? state.notifications.filter(
+                      (row) => row.incident_id === incidentId && row.event === 'incident_opened'
+                    )
+                  : state.notifications
+                return {
+                  results: query.includes('suppressed = 0')
+                    ? candidates.filter((row) => row.suppressed === 0 && row.blocked_until_open === 0)
+                    : candidates,
+                }
               }
 
               if (query.includes('FROM services') && query.includes('WHERE is_active = 1')) {
@@ -134,14 +154,23 @@ function createFakeDatabase(initial?: {
             },
             async run() {
               if (query.includes('INSERT INTO notification_outbox')) {
-                const [id, providerId, event, incidentId, serviceId, payloadJson] = args as [
-                  string,
-                  string,
-                  string,
-                  string,
-                  string,
-                  string,
-                ]
+                const [id, providerId, event] = args as [string, string, string]
+                const insertForOpenIncident = query.includes('SELECT')
+                const incidentId = insertForOpenIncident
+                  ? state.incidents.find(
+                      (row) =>
+                        row.service_id === args[args.length - 1] &&
+                        row.status === 'open'
+                    )?.id
+                  : (args[3] as string)
+
+                if (!incidentId) return
+
+                const serviceId = args[insertForOpenIncident ? 3 : 4] as string
+                const payloadJson = insertForOpenIncident
+                  ? JSON.stringify({ ...(JSON.parse(args[4] as string) as Record<string, unknown>), incidentId })
+                  : (args[5] as string)
+
                 if (!state.notifications.some((row) => row.incident_id === incidentId && row.provider_id === providerId && row.event === event)) {
                   state.notifications.push({
                     id,
@@ -151,6 +180,9 @@ function createFakeDatabase(initial?: {
                     service_id: serviceId,
                     payload_json: payloadJson,
                     attempts: 0,
+                    status: 'pending',
+                    suppressed: insertForOpenIncident ? (args[7] as number) : 0,
+                    blocked_until_open: insertForOpenIncident ? 0 : (args[8] as number),
                   })
                 }
                 return
@@ -188,9 +220,10 @@ function createFakeDatabase(initial?: {
               }
 
               if (query.includes('INSERT INTO service_status') && query.includes('ON CONFLICT(service_id)')) {
-                const [serviceId, status, latestReason, checkedAt, failingSince, failureCount, recoveryCount] = args as [
+                const [serviceId, status, lastKnownStatus, latestReason, checkedAt, failingSince, failureCount, recoveryCount] = args as [
                   string,
-                  'up' | 'down',
+                  'up' | 'down' | 'unknown',
+                  'up' | 'down' | null,
                   string | null,
                   string,
                   string | null,
@@ -200,6 +233,7 @@ function createFakeDatabase(initial?: {
                 const row = state.statuses.find((entry) => entry.service_id === serviceId)
                 if (row) {
                   row.current_status = status
+                  row.last_known_status = lastKnownStatus
                   row.latest_reason = latestReason
                   row.checked_at = checkedAt
                   row.failing_since = failingSince
@@ -209,6 +243,7 @@ function createFakeDatabase(initial?: {
                   state.statuses.push({
                     service_id: serviceId,
                     current_status: status,
+                    last_known_status: lastKnownStatus,
                     latest_reason: latestReason,
                     checked_at: checkedAt,
                     failing_since: failingSince,
@@ -234,10 +269,11 @@ function createFakeDatabase(initial?: {
               }
 
               if (query.includes('INSERT INTO daily_check_rollups')) {
-                const [serviceId, day, locationLabel, upCount, downCount, latencyMs, latencyAt] = args as [
+                const [serviceId, day, locationLabel, upCount, downCount, unknownCount, latencyMs, latencyAt] = args as [
                   string,
                   string,
                   string,
+                  number,
                   number,
                   number,
                   number | null,
@@ -249,12 +285,26 @@ function createFakeDatabase(initial?: {
                 if (existing) {
                   existing.upCount += upCount
                   existing.downCount += downCount
+                  existing.unknownCount += unknownCount
                   if (latencyMs !== null && (!existing.latencyAt || latencyAt! >= existing.latencyAt)) {
                     existing.latencyMs = latencyMs
                     existing.latencyAt = latencyAt
                   }
                 } else {
-                  state.dailyRollups.push({ serviceId, day, locationLabel, upCount, downCount, latencyMs, latencyAt })
+                  state.dailyRollups.push({ serviceId, day, locationLabel, upCount, downCount, unknownCount, latencyMs, latencyAt })
+                }
+                return
+              }
+
+              if (query.includes('INSERT INTO daily_service_rollups')) {
+                const [serviceId, day, upCount, downCount, unknownCount] = args as [string, string, number, number, number]
+                const existing = state.dailyServiceRollups.find((row) => row.serviceId === serviceId && row.day === day)
+                if (existing) {
+                  existing.upCount += upCount
+                  existing.downCount += downCount
+                  existing.unknownCount += unknownCount
+                } else {
+                  state.dailyServiceRollups.push({ serviceId, day, upCount, downCount, unknownCount })
                 }
                 return
               }
@@ -485,6 +535,7 @@ describe('runScheduledChecks', () => {
       {
         service_id: 'api',
         current_status: 'up',
+        last_known_status: 'up',
         latest_reason: 'GET https://api.example.com/health -> 200',
         checked_at: '2026-04-25T08:00:00.000Z',
         failing_since: null,
@@ -501,7 +552,7 @@ describe('runScheduledChecks', () => {
         downCount: 0,
       }),
     ])
-    expect(state.batchCalls).toEqual([2, 2, 6])
+    expect(state.batchCalls).toEqual([2, 3, 7])
   })
 
   it('persists a scheduler run to SQLite and serves it through the public snapshot', async () => {
@@ -644,16 +695,22 @@ describe('runScheduledChecks', () => {
               checks: [{ type: 'http', url: 'https://api.example.com/health' }],
             },
           ],
-          notifications: { providers: [] },
+          notifications: {
+            providers: [{ id: 'ops', type: 'webhook', url: 'https://hooks.example.com/status' }],
+          },
           maintenances: [],
         },
       },
       async () => new Response('down', { status: 503 }),
-      '2026-04-25T08:02:00.000Z'
+      '2026-04-25T08:02:00.000Z',
+      async () => new Response(null, { status: 202 })
     )
 
     expect(state.incidents).toHaveLength(1)
     expect(state.incidents[0]?.id).toBe('existing-incident')
+    expect(state.notifications).toHaveLength(1)
+    expect(state.notifications[0]?.incident_id).toBe('existing-incident')
+    expect(JSON.parse(String(state.notifications[0]?.payload_json)).incidentId).toBe('existing-incident')
   })
 
   it('waits for consecutive failures and recoveries before changing incident state', async () => {
@@ -687,6 +744,84 @@ describe('runScheduledChecks', () => {
 
     await run(new Response('ok', { status: 200 }), '2026-04-25T09:03:00.000Z')
     expect(state.incidents[0]?.status).toBe('resolved')
+  })
+
+  it('does not let unknown probe attempts consume failure or recovery streaks', async () => {
+    const { database, state } = createFakeDatabase()
+    vi.spyOn(checkRunnerModule, 'runConfiguredCheck')
+      .mockResolvedValueOnce({ status: 'down', reason: 'Target failed', locationLabel: 'region:iad' })
+      .mockResolvedValueOnce({ status: 'unknown', reason: 'Probe timed out', locationLabel: 'region:iad' })
+      .mockResolvedValueOnce({ status: 'down', reason: 'Target failed again', locationLabel: 'region:iad' })
+      .mockResolvedValueOnce({ status: 'unknown', reason: 'Probe returned 401', locationLabel: 'region:iad' })
+      .mockResolvedValueOnce({ status: 'up', reason: 'Target recovered', locationLabel: 'region:iad' })
+      .mockResolvedValueOnce({ status: 'unknown', reason: 'Probe response was invalid', locationLabel: 'region:iad' })
+      .mockResolvedValueOnce({ status: 'up', reason: 'Target still healthy', locationLabel: 'region:iad' })
+    const statusConfig = {
+      site: { name: 'Pulseflare' },
+      services: [
+        {
+          id: 'api',
+          name: 'API',
+          failureThreshold: 2,
+          recoveryThreshold: 2,
+          checks: [{ type: 'http' as const, url: 'https://api.example.com', probe: { kind: 'region' as const, target: 'iad' } }],
+        },
+      ],
+      notifications: { providers: [] },
+      maintenances: [],
+    }
+    const run = (minute: number) =>
+      runScheduledChecks(
+        { PULSEFLARE_D1: database, STATUS_CONFIG: statusConfig },
+        async () => new Response('unused'),
+        `2026-04-25T10:0${minute}:00.000Z`
+      )
+
+    await run(0)
+    expect(state.statuses[0]).toMatchObject({ current_status: 'down', failure_count: 1 })
+    expect(state.incidents).toHaveLength(0)
+
+    const unknownBeforeIncident = await run(1)
+    expect(unknownBeforeIncident).toMatchObject({ servicesChecked: 1, upCount: 0, downCount: 0 })
+    expect(state.statuses[0]).toMatchObject({
+      current_status: 'unknown',
+      last_known_status: 'down',
+      failure_count: 1,
+      recovery_count: 0,
+    })
+    expect(state.incidents).toHaveLength(0)
+
+    await run(2)
+    expect(state.statuses[0]).toMatchObject({ current_status: 'down', failure_count: 2 })
+    expect(state.incidents).toHaveLength(1)
+
+    await run(3)
+    expect(state.statuses[0]).toMatchObject({
+      current_status: 'unknown',
+      last_known_status: 'down',
+      failure_count: 2,
+      recovery_count: 0,
+    })
+    expect(state.incidents[0]?.status).toBe('open')
+
+    await run(4)
+    expect(state.statuses[0]).toMatchObject({ current_status: 'up', recovery_count: 1 })
+    expect(state.incidents[0]?.status).toBe('open')
+
+    await run(5)
+    expect(state.statuses[0]).toMatchObject({
+      current_status: 'unknown',
+      last_known_status: 'up',
+      recovery_count: 1,
+    })
+    expect(state.incidents[0]?.status).toBe('open')
+
+    await run(6)
+    expect(state.statuses[0]).toMatchObject({ current_status: 'up', recovery_count: 2 })
+    expect(state.incidents[0]?.status).toBe('resolved')
+    expect(state.dailyServiceRollups).toEqual([
+      { serviceId: 'api', day: '2026-04-25', upCount: 2, downCount: 2, unknownCount: 3 },
+    ])
   })
 
   it('persists a configured TCP check through the scheduled runner', async () => {
@@ -936,6 +1071,45 @@ describe('runScheduledChecks', () => {
 
     expect(state.statuses[0]?.current_status).toBe('up')
     expect(state.incidents).toHaveLength(0)
+  })
+
+  it('keeps unknown configured locations in the majority denominator', async () => {
+    const { database, state } = createFakeDatabase()
+    vi.spyOn(checkRunnerModule, 'runConfiguredCheck')
+      .mockResolvedValueOnce({ status: 'up', reason: 'IAD passed', locationLabel: 'region:iad' })
+      .mockResolvedValueOnce({ status: 'down', reason: 'FRA failed', locationLabel: 'region:fra' })
+      .mockResolvedValueOnce({ status: 'unknown', reason: 'LHR probe unavailable', locationLabel: 'region:lhr' })
+
+    const result = await runScheduledChecks(
+      {
+        PULSEFLARE_D1: database,
+        STATUS_CONFIG: {
+          site: { name: 'Pulseflare' },
+          services: [
+            {
+              id: 'api',
+              name: 'API',
+              failurePolicy: 'majority',
+              checks: [
+                { type: 'http', url: 'https://api.example.com', probe: { kind: 'region', target: 'iad' } },
+                { type: 'http', url: 'https://api.example.com', probe: { kind: 'region', target: 'fra' } },
+                { type: 'http', url: 'https://api.example.com', probe: { kind: 'region', target: 'lhr' } },
+              ],
+            },
+          ],
+          notifications: { providers: [] },
+          maintenances: [],
+        },
+      },
+      async () => new Response('unused'),
+      '2026-04-25T08:30:00.000Z'
+    )
+
+    expect(result).toMatchObject({ servicesChecked: 1, upCount: 0, downCount: 0 })
+    expect(state.statuses[0]?.current_status).toBe('unknown')
+    expect(state.dailyServiceRollups).toEqual([
+      { serviceId: 'api', day: '2026-04-25', upCount: 0, downCount: 0, unknownCount: 1 },
+    ])
   })
 
   it('stores configured impact on the incident and prunes retained data once per day', async () => {

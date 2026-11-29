@@ -100,6 +100,7 @@ function assertSchemaShape(scenario) {
   const expectedTables = [
     'check_results',
     'daily_check_rollups',
+    'daily_service_rollups',
     'incidents',
     'latency_points',
     'notification_outbox',
@@ -119,12 +120,20 @@ function assertSchemaShape(scenario) {
   const outboxColumns = query(scenario, "PRAGMA table_info('notification_outbox')").map((row) => row.name)
   assert.ok(outboxColumns.includes('claimed_by'))
   assert.ok(outboxColumns.includes('claimed_until'))
+  assert.ok(outboxColumns.includes('suppressed'))
+  assert.ok(outboxColumns.includes('blocked_until_open'))
   const incidentColumns = query(scenario, "PRAGMA table_info('incidents')").map((row) => row.name)
   assert.ok(incidentColumns.includes('impact'))
+  const dailyRollupColumns = query(scenario, "PRAGMA table_info('daily_check_rollups')").map((row) => row.name)
+  assert.ok(dailyRollupColumns.includes('unknown_count'))
+  const serviceRollupColumns = query(scenario, "PRAGMA table_info('daily_service_rollups')").map((row) => row.name)
+  assert.deepEqual(serviceRollupColumns, ['service_id', 'day', 'up_count', 'down_count', 'unknown_count'])
   const leaseColumns = query(scenario, "PRAGMA table_info('scheduler_lease')").map((row) => row.name)
   assert.ok(leaseColumns.includes('last_pruned_at'))
   const snapshotStateColumns = query(scenario, "PRAGMA table_info('snapshot_state')").map((row) => row.name)
   assert.deepEqual(snapshotStateColumns, ['id', 'updated_at', 'payload_json'])
+  const schedulerRunColumns = query(scenario, "PRAGMA table_info('scheduler_runs')").map((row) => row.name)
+  assert.ok(schedulerRunColumns.includes('git_sha'))
 
   const indexNames = query(scenario, "SELECT name FROM sqlite_master WHERE type = 'index'").map((row) => row.name)
   assert.ok(indexNames.includes('incidents_one_open_per_service_idx'))
@@ -132,6 +141,7 @@ function assertSchemaShape(scenario) {
   assert.ok(indexNames.includes('check_results_recorded_idx'))
   assert.ok(indexNames.includes('latency_points_recorded_idx'))
   assert.ok(indexNames.includes('daily_check_rollups_day_idx'))
+  assert.ok(indexNames.includes('daily_service_rollups_day_idx'))
   assert.ok(indexNames.includes('scheduler_runs_completed_finished_idx'))
   assert.ok(indexNames.includes('incidents_resolved_order_idx'))
 
@@ -159,6 +169,9 @@ const allMigrations = [
   '0005_daily_rollups_and_incident_impact.sql',
   '0006_snapshot_state.sql',
   '0007_runtime_query_indexes.sql',
+  '0008_service_outcomes.sql',
+  '0009_maintenance_notifications.sql',
+  '0010_scheduler_run_sha.sql',
 ]
 
 describe('D1 migrations', () => {
@@ -206,6 +219,9 @@ describe('D1 migrations', () => {
         '0005_daily_rollups_and_incident_impact.sql',
         '0006_snapshot_state.sql',
         '0007_runtime_query_indexes.sql',
+        '0008_service_outcomes.sql',
+        '0009_maintenance_notifications.sql',
+        '0010_scheduler_run_sha.sql',
       ])
       applyMigrations(scenario)
 
@@ -214,6 +230,7 @@ describe('D1 migrations', () => {
         query(scenario, 'SELECT service_id, day, location_label, up_count, down_count, last_latency_ms FROM daily_check_rollups'),
         [{ service_id: 'api', day: '2026-04-25', location_label: 'region:iad', up_count: 1, down_count: 1, last_latency_ms: 40 }]
       )
+      assert.deepEqual(query(scenario, 'SELECT * FROM daily_service_rollups'), [])
       assert.deepEqual(query(scenario, 'SELECT impact FROM incidents WHERE id = \'incident-1\''), [{ impact: 'minor' }])
 
       execute(

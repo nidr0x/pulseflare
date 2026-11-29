@@ -126,6 +126,65 @@ describe('bootstrap schema parity', () => {
   })
 })
 
+describe('reliability migrations', () => {
+  it('upgrades pre-outcome data without inventing service history or losing runtime state', () => {
+    const database = new DatabaseSync(':memory:')
+    const migrationsDirectory = fileURLToPath(new URL('../migrations/', import.meta.url).toString())
+    const files = readdirSync(migrationsDirectory)
+      .filter((file) => file.endsWith('.sql'))
+      .sort()
+    const newOutcomeMigrations = files.findIndex((file) => file === '0008_service_outcomes.sql')
+
+    for (const file of files.slice(0, newOutcomeMigrations)) {
+      database.exec(readFileSync(`${migrationsDirectory}${file}`, 'utf8'))
+    }
+
+    database.exec(`
+      INSERT INTO services (id, name) VALUES ('api', 'API');
+      INSERT INTO service_status (
+        service_id, current_status, latest_reason, checked_at, failing_since, failure_count, recovery_count
+      ) VALUES ('api', 'down', 'target failed', '2026-04-25T08:00:00.000Z', '2026-04-25T08:00:00.000Z', 3, 0);
+      INSERT INTO check_results (id, service_id, recorded_at, status, reason, latency_ms, location_label)
+      VALUES ('failure-1', 'api', '2026-04-25T08:00:00.000Z', 'down', 'target failed', 25, 'region:iad');
+      INSERT INTO daily_check_rollups (
+        service_id, day, location_label, up_count, down_count, last_latency_ms, last_latency_at
+      ) VALUES (
+        'api', '2026-04-25', 'region:iad', 0, 1, 25, '2026-04-25T08:00:00.000Z'
+      );
+      INSERT INTO scheduler_runs (id, started_at, status) VALUES ('run-1', '2026-04-25T08:00:00.000Z', 'running');
+      INSERT INTO notification_outbox (
+        id, provider_id, event, incident_id, service_id, payload_json, status, attempts,
+        next_attempt_at, created_at
+      ) VALUES (
+        'outbox-1', 'ops', 'incident_opened', 'incident-1', 'api', '{}', 'pending', 0,
+        '2026-04-25T08:00:00.000Z', '2026-04-25T08:00:00.000Z'
+      );
+    `)
+
+    for (const file of files.slice(newOutcomeMigrations)) {
+      database.exec(readFileSync(`${migrationsDirectory}${file}`, 'utf8'))
+    }
+
+    expect(database.prepare('SELECT current_status, last_known_status, failure_count FROM service_status').get()).toEqual({
+      current_status: 'down',
+      last_known_status: 'down',
+      failure_count: 3,
+    })
+    expect(database.prepare('SELECT up_count, down_count, unknown_count FROM daily_check_rollups').get()).toEqual({
+      up_count: 0,
+      down_count: 1,
+      unknown_count: 0,
+    })
+    expect(database.prepare('SELECT COUNT(*) AS count FROM daily_service_rollups').get()).toEqual({ count: 0 })
+    expect(database.prepare('SELECT suppressed, blocked_until_open FROM notification_outbox').get()).toEqual({
+      suppressed: 0,
+      blocked_until_open: 0,
+    })
+    expect(database.prepare('SELECT git_sha FROM scheduler_runs').get()).toEqual({ git_sha: null })
+    database.close()
+  })
+})
+
 describe('migration files', () => {
   it('uses numbered prefixes without undocumented duplicates', () => {
     const migrationsDirectory = fileURLToPath(new URL('../migrations/', import.meta.url).toString())

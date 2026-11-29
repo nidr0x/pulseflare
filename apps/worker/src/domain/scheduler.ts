@@ -1,16 +1,18 @@
 import type { StatusConfig, StatusService } from '@pulseflare/schema'
 
-import { getRemoteProbeToken, getRemoteProbeUrl, getWorkerDatabase, getWorkerSecret } from '../config'
+import { getRemoteProbeToken, getRemoteProbeUrl, getWorkerDatabase, getWorkerGitSha, getWorkerSecret } from '../config'
 import { getRuntimeConfig, syncServices } from '../install'
 import { buildRuntimeServicesPayload } from '../routes/public'
 import { writeMaterializedSnapshotServices } from '../repositories/d1'
-import { runConfiguredCheck, type CheckRunResult } from './check-runner'
+import { getProbeLocationLabel, runConfiguredCheck, type CheckRunResult } from './check-runner'
 import { deriveIncidentMutation, type IncidentMutation } from './incident-engine'
 import { emitObservabilityEvent, getObservabilityError, type ObservabilityLogger } from '../observability'
 import {
   dispatchPendingNotifications,
   prepareCancelPendingIncidentNotifications,
   prepareNotificationDispatches,
+  prepareReleaseSuppressedIncidentNotifications,
+  prepareResolutionNotificationDispatches,
 } from './notification-engine'
 
 type Fetcher = typeof fetch
@@ -22,7 +24,8 @@ type OpenIncidentRow = {
 }
 
 type ServiceStatusRow = {
-  current_status: 'up' | 'down'
+  current_status: 'up' | 'down' | 'unknown'
+  last_known_status: 'up' | 'down' | null
   failing_since: string | null
   failure_count: number
   recovery_count: number
@@ -30,7 +33,8 @@ type ServiceStatusRow = {
 
 type ServiceRuntimeStateRow = {
   service_id: string
-  current_status: 'up' | 'down' | null
+  current_status: 'up' | 'down' | 'unknown' | null
+  last_known_status: 'up' | 'down' | null
   failing_since: string | null
   failure_count: number | null
   recovery_count: number | null
@@ -45,7 +49,7 @@ type ServiceRuntimeState = {
 }
 
 type ServiceCheckSummary = {
-  status: 'up' | 'down'
+  status: 'up' | 'down' | 'unknown'
   reason: string
   latencyMs?: number
   checks: CheckRunResult[]
@@ -86,6 +90,7 @@ async function listServiceRuntimeStates(database: D1Database): Promise<Map<strin
       `
         SELECT services.id AS service_id,
                service_status.current_status,
+               service_status.last_known_status,
                service_status.failing_since,
                service_status.failure_count,
                service_status.recovery_count,
@@ -109,6 +114,7 @@ async function listServiceRuntimeStates(database: D1Database): Promise<Map<strin
             ? null
             : {
                 current_status: row.current_status,
+                last_known_status: row.last_known_status,
                 failing_since: row.failing_since,
                 failure_count: row.failure_count ?? 0,
                 recovery_count: row.recovery_count ?? 0,
@@ -129,7 +135,8 @@ function prepareServiceStatus(
   database: D1Database,
   input: {
     serviceId: string
-    status: 'up' | 'down'
+    status: 'up' | 'down' | 'unknown'
+    lastKnownStatus: 'up' | 'down' | null
     latestReason: string | null
     checkedAt: string
     failingSince: string | null
@@ -141,10 +148,12 @@ function prepareServiceStatus(
     .prepare(
       `
         INSERT INTO service_status (
-          service_id, current_status, latest_reason, checked_at, failing_since, failure_count, recovery_count
-        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+          service_id, current_status, last_known_status, latest_reason, checked_at,
+          failing_since, failure_count, recovery_count
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(service_id) DO UPDATE SET
           current_status = excluded.current_status,
+          last_known_status = excluded.last_known_status,
           latest_reason = excluded.latest_reason,
           checked_at = excluded.checked_at,
           failing_since = excluded.failing_since,
@@ -155,6 +164,7 @@ function prepareServiceStatus(
     .bind(
       input.serviceId,
       input.status,
+      input.lastKnownStatus,
       input.latestReason,
       input.checkedAt,
       input.failingSince,
@@ -190,6 +200,7 @@ function prepareDailyCheckRollup(
     locationLabel: string
     upCount: number
     downCount: number
+    unknownCount: number
     latencyMs: number | null
     latencyAt: string | null
   }
@@ -198,11 +209,13 @@ function prepareDailyCheckRollup(
     .prepare(
       `
         INSERT INTO daily_check_rollups (
-          service_id, day, location_label, up_count, down_count, last_latency_ms, last_latency_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+          service_id, day, location_label, up_count, down_count, unknown_count,
+          last_latency_ms, last_latency_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(service_id, day, location_label) DO UPDATE SET
           up_count = daily_check_rollups.up_count + excluded.up_count,
           down_count = daily_check_rollups.down_count + excluded.down_count,
+          unknown_count = daily_check_rollups.unknown_count + excluded.unknown_count,
           last_latency_ms = CASE
             WHEN excluded.last_latency_at IS NOT NULL
               AND (daily_check_rollups.last_latency_at IS NULL
@@ -225,8 +238,33 @@ function prepareDailyCheckRollup(
       input.locationLabel,
       input.upCount,
       input.downCount,
+      input.unknownCount,
       input.latencyMs,
       input.latencyAt
+    )
+}
+
+function prepareDailyServiceRollup(
+  database: D1Database,
+  input: { serviceId: string; day: string; status: ServiceCheckSummary['status'] }
+): D1PreparedStatement {
+  return database
+    .prepare(
+      `
+        INSERT INTO daily_service_rollups (service_id, day, up_count, down_count, unknown_count)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(service_id, day) DO UPDATE SET
+          up_count = daily_service_rollups.up_count + excluded.up_count,
+          down_count = daily_service_rollups.down_count + excluded.down_count,
+          unknown_count = daily_service_rollups.unknown_count + excluded.unknown_count
+      `
+    )
+    .bind(
+      input.serviceId,
+      input.day,
+      input.status === 'up' ? 1 : 0,
+      input.status === 'down' ? 1 : 0,
+      input.status === 'unknown' ? 1 : 0
     )
 }
 
@@ -268,21 +306,50 @@ function prepareResolveIncident(
 
 function summarizeServiceResults(
   results: CheckRunResult[],
-  failurePolicy: StatusService['failurePolicy'] = 'all'
+  service: StatusService
 ): ServiceCheckSummary {
-  const locationHealth = new Map<string, boolean>()
+  const checksByLocation = new Map<string, CheckRunResult[]>()
 
-  for (const result of results) {
-    const location = result.locationLabel ?? 'default'
-    locationHealth.set(location, (locationHealth.get(location) ?? true) && result.status === 'up')
+  service.checks.forEach((check, index) => {
+    const location = getProbeLocationLabel(check) ?? 'default'
+    const locationChecks = checksByLocation.get(location) ?? []
+    const result = results[index]
+    if (result) locationChecks.push(result)
+    checksByLocation.set(location, locationChecks)
+  })
+
+  const locationStatuses = [...checksByLocation.values()].map((locationChecks) => {
+    if (locationChecks.some((result) => result.status === 'down')) return 'down' as const
+    if (locationChecks.length === 0 || locationChecks.some((result) => result.status === 'unknown')) {
+      return 'unknown' as const
+    }
+    return 'up' as const
+  })
+
+  const upLocations = locationStatuses.filter((status) => status === 'up').length
+  const downLocations = locationStatuses.filter((status) => status === 'down').length
+  const unknownLocations = locationStatuses.filter((status) => status === 'unknown').length
+  let status: ServiceCheckSummary['status']
+
+  if (service.failurePolicy === 'majority') {
+    if (upLocations > locationStatuses.length / 2) {
+      status = 'up'
+    } else if (downLocations > locationStatuses.length / 2 || unknownLocations === 0) {
+      // A fully observed tie retains the existing strict-majority behavior.
+      status = 'down'
+    } else {
+      status = 'unknown'
+    }
+  } else if (downLocations > 0) {
+    status = 'down'
+  } else if (unknownLocations > 0) {
+    status = 'unknown'
+  } else {
+    status = 'up'
   }
 
-  const healthyLocations = [...locationHealth.values()].filter(Boolean).length
-  const serviceIsUp =
-    failurePolicy === 'majority'
-      ? healthyLocations > locationHealth.size / 2
-      : healthyLocations === locationHealth.size
   const failed = results.find((result) => result.status === 'down')
+  const unobserved = results.find((result) => result.status === 'unknown')
 
   const latencyValues = results
     .filter((result) => result.status === 'up')
@@ -290,12 +357,15 @@ function summarizeServiceResults(
     .filter((value): value is number => typeof value === 'number')
 
   return {
-    status: serviceIsUp ? 'up' : 'down',
-    reason: serviceIsUp
-      ? failed
-        ? `${healthyLocations} of ${locationHealth.size} probe locations passed`
-        : (results[0]?.reason ?? 'Check completed successfully')
-      : (failed?.reason ?? 'No probe locations passed'),
+    status,
+    reason:
+      status === 'unknown'
+        ? (unobserved?.reason ?? 'Insufficient probe results to determine service status')
+        : status === 'up'
+          ? failed
+            ? `${upLocations} of ${locationStatuses.length} probe locations passed`
+            : (results[0]?.reason ?? 'Check completed successfully')
+          : (failed?.reason ?? 'No probe locations passed'),
     latencyMs:
       latencyValues.length > 0
         ? Math.round(latencyValues.reduce((sum, value) => sum + value, 0) / latencyValues.length)
@@ -347,8 +417,9 @@ async function runConfiguredChecksConcurrently(
         }
       } catch (error) {
         const failedResult: CheckRunResult = {
-          status: 'down',
+          status: 'unknown',
           reason: error instanceof Error ? error.message : 'Check execution failed',
+          locationLabel: getProbeLocationLabel(task.check),
         }
         checkResults[task.serviceIndex][task.checkIndex] = failedResult
         emitObservabilityEvent(
@@ -356,7 +427,7 @@ async function runConfiguredChecksConcurrently(
           'probe.failed',
           {
             serviceId: task.service.id,
-            status: 'down',
+            status: 'unknown',
             error: getObservabilityError(error),
           },
           logger
@@ -376,7 +447,7 @@ async function runConfiguredChecksConcurrently(
 
   return services.map((service, index) => ({
     service,
-    result: summarizeServiceResults(checkResults[index], service.failurePolicy),
+    result: summarizeServiceResults(checkResults[index], service),
   }))
 }
 
@@ -409,7 +480,10 @@ function getFailingSince(
     return null
   }
 
-  if (previous?.current_status === 'down' && previous.failing_since) {
+  const previousKnownStatus = previous?.last_known_status ??
+    (previous && previous.current_status !== 'unknown' ? previous.current_status : null)
+
+  if (previous && previousKnownStatus === 'down' && previous.failing_since) {
     return previous.failing_since
   }
 
@@ -467,6 +541,7 @@ async function pruneHistoricalData(database: D1Database, retentionDays: number, 
     database.prepare('DELETE FROM check_results WHERE recorded_at < ?').bind(cutoff),
     database.prepare('DELETE FROM latency_points WHERE recorded_at < ?').bind(cutoff),
     database.prepare('DELETE FROM daily_check_rollups WHERE day < ?').bind(cutoff.slice(0, 10)),
+    database.prepare('DELETE FROM daily_service_rollups WHERE day < ?').bind(cutoff.slice(0, 10)),
     database.prepare('DELETE FROM scheduler_runs WHERE started_at < ?').bind(cutoff),
     database
       .prepare("DELETE FROM notification_outbox WHERE created_at < ? AND status IN ('delivered', 'failed')")
@@ -475,15 +550,20 @@ async function pruneHistoricalData(database: D1Database, retentionDays: number, 
   ])
 }
 
-async function startSchedulerRun(database: D1Database, id: string, startedAt: string): Promise<void> {
+async function startSchedulerRun(
+  database: D1Database,
+  id: string,
+  startedAt: string,
+  gitSha: string | null
+): Promise<void> {
   await database
     .prepare(
       `
-        INSERT INTO scheduler_runs (id, started_at, status)
-        VALUES (?, ?, 'running')
+        INSERT INTO scheduler_runs (id, started_at, status, git_sha)
+        VALUES (?, ?, 'running', ?)
       `
     )
-    .bind(id, startedAt)
+    .bind(id, startedAt, gitSha)
     .run()
 }
 
@@ -670,7 +750,7 @@ export async function runScheduledChecks(
 
   try {
     await leaseGuard.ensure()
-    await startSchedulerRun(database, runId, checkedAt)
+    await startSchedulerRun(database, runId, checkedAt, getWorkerGitSha(env) ?? null)
     runStarted = true
     await syncServices(database, config)
     const runtimeStates = await listServiceRuntimeStates(database)
@@ -690,53 +770,72 @@ export async function runScheduledChecks(
       await leaseGuard.ensure()
       const runtimeState = runtimeStates.get(service.id)
       const previousStatus = runtimeState?.previousStatus ?? null
-      const failureCount =
-        result.status === 'down'
-          ? (previousStatus?.current_status === 'down' ? previousStatus.failure_count : 0) + 1
+      const previousKnownStatus = previousStatus?.last_known_status ??
+        (previousStatus && previousStatus.current_status !== 'unknown' ? previousStatus.current_status : null)
+      const failureCount = result.status === 'unknown'
+        ? (previousStatus?.failure_count ?? 0)
+        : result.status === 'down'
+          ? (previousKnownStatus === 'down' ? (previousStatus?.failure_count ?? 0) : 0) + 1
           : 0
-      const recoveryCount =
-        result.status === 'up'
-          ? (previousStatus?.current_status === 'up' ? previousStatus.recovery_count : 0) + 1
+      const recoveryCount = result.status === 'unknown'
+        ? (previousStatus?.recovery_count ?? 0)
+        : result.status === 'up'
+          ? (previousKnownStatus === 'up' ? (previousStatus?.recovery_count ?? 0) : 0) + 1
           : 0
-      const failingSince = getFailingSince(previousStatus, result.status, checkedAt)
+      const failingSince = result.status === 'unknown'
+        ? (previousStatus?.failing_since ?? null)
+        : getFailingSince(previousStatus, result.status, checkedAt)
 
       if (result.status === 'up') {
         upCount += 1
-      } else {
+      } else if (result.status === 'down') {
         downCount += 1
       }
 
       const existingOpenIncident = runtimeState?.openIncident ?? null
-      const thresholdedMutation = applyIncidentThreshold(
-        deriveIncidentMutation({
-          currentStatus: result.status,
-          currentReason: result.reason,
-          hasOpenIncident: Boolean(existingOpenIncident),
-        }),
-        failureCount,
-        recoveryCount,
-        service
-      )
+      const thresholdedMutation = result.status === 'unknown'
+        ? {
+            action: 'noop',
+            status: existingOpenIncident ? 'open' : null,
+            latestReason: result.reason,
+          } as const
+        : applyIncidentThreshold(
+            deriveIncidentMutation({
+              currentStatus: result.status,
+              currentReason: result.reason,
+              hasOpenIncident: Boolean(existingOpenIncident),
+            }),
+            failureCount,
+            recoveryCount,
+            service
+          )
       const mutation =
         thresholdedMutation.action === 'open' &&
         !gracePeriodSatisfied(failingSince, checkedAt, config.notifications.gracePeriodMinutes)
           ? { action: 'noop', status: null, latestReason: thresholdedMutation.latestReason } as const
           : thresholdedMutation
       const statements: D1PreparedStatement[] = [
-        prepareServiceStatus(database, {
+        prepareDailyServiceRollup(database, {
           serviceId: service.id,
+          day: checkedAt.slice(0, 10),
           status: result.status,
-          latestReason: result.reason,
-          checkedAt,
-          failingSince,
-          failureCount,
-          recoveryCount,
         }),
       ]
 
+      statements.push(prepareServiceStatus(database, {
+        serviceId: service.id,
+        status: result.status,
+        lastKnownStatus: result.status === 'unknown' ? previousKnownStatus : result.status,
+        latestReason: result.reason,
+        checkedAt,
+        failingSince,
+        failureCount,
+        recoveryCount,
+      }))
+
       const checkCountsByLocation = new Map<
         string,
-        { upCount: number; downCount: number; latencies: number[] }
+        { upCount: number; downCount: number; unknownCount: number; latencies: number[] }
       >()
 
       for (const checkResult of result.checks) {
@@ -744,9 +843,12 @@ export async function runScheduledChecks(
         const locationCounts = checkCountsByLocation.get(locationLabel) ?? {
           upCount: 0,
           downCount: 0,
+          unknownCount: 0,
           latencies: [],
         }
-        locationCounts[checkResult.status === 'up' ? 'upCount' : 'downCount'] += 1
+        locationCounts[
+          checkResult.status === 'up' ? 'upCount' : checkResult.status === 'down' ? 'downCount' : 'unknownCount'
+        ] += 1
 
         if (typeof checkResult.latencyMs === 'number') {
           locationCounts.latencies.push(checkResult.latencyMs)
@@ -773,6 +875,7 @@ export async function runScheduledChecks(
             locationLabel,
             upCount: counts.upCount,
             downCount: counts.downCount,
+            unknownCount: counts.unknownCount,
             latencyMs:
               counts.latencies.length > 0
                 ? Math.round(counts.latencies.reduce((sum, value) => sum + value, 0) / counts.latencies.length)
@@ -785,14 +888,36 @@ export async function runScheduledChecks(
       const suppressOpenNotification =
         mutation.action === 'open' && isServiceUnderActiveMaintenance(config, service.id, checkedAt)
 
+      if (
+        existingOpenIncident &&
+        result.status === 'down' &&
+        !isServiceUnderActiveMaintenance(config, service.id, checkedAt)
+      ) {
+        statements.push(
+          prepareReleaseSuppressedIncidentNotifications(database, existingOpenIncident.id, checkedAt)
+        )
+      }
+
       if (mutation.action === 'open') {
+        const incidentId = crypto.randomUUID()
         statements.push(
           prepareOpenIncident(database, {
-            id: crypto.randomUUID(),
+            id: incidentId,
             serviceId: service.id,
             impact: service.impact,
             latestReason: mutation.latestReason,
             openedAt: checkedAt,
+          })
+        )
+
+        statements.push(
+          ...prepareNotificationDispatches(database, config, {
+            mutation,
+            incidentId,
+            serviceId: service.id,
+            serviceName: service.name,
+            occurredAt: checkedAt,
+            suppressed: suppressOpenNotification,
           })
         )
       }
@@ -809,11 +934,11 @@ export async function runScheduledChecks(
         if (existingOpenIncident) {
           statements.push(
             prepareCancelPendingIncidentNotifications(database, existingOpenIncident.id),
-            ...prepareNotificationDispatches(database, config, {
-              mutation,
+            ...await prepareResolutionNotificationDispatches(database, config, {
               incidentId: existingOpenIncident.id,
               serviceId: service.id,
               serviceName: service.name,
+              reason: mutation.latestReason,
               occurredAt: checkedAt,
             })
           )
@@ -847,17 +972,6 @@ export async function runScheduledChecks(
           },
           logger
         )
-
-        const notificationStatements = prepareNotificationDispatches(database, config, {
-          mutation,
-          incidentId: persistedIncident.id,
-          serviceId: service.id,
-          serviceName: service.name,
-          occurredAt: checkedAt,
-        })
-        if (notificationStatements.length > 0) {
-          await database.batch(notificationStatements)
-        }
       }
     }
 
@@ -883,7 +997,7 @@ export async function runScheduledChecks(
       downCount,
     }
     await leaseGuard.ensure()
-    await finishSchedulerRun(database, runId, checkedAt, summary)
+    await finishSchedulerRun(database, runId, new Date().toISOString(), summary)
     emitObservabilityEvent('info', 'scheduler.run.completed', { runId, ...summary }, logger)
     return summary
   } catch (error) {

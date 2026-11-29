@@ -39,12 +39,13 @@ type OutboxRow = {
   next_attempt_at: string
   created_at: string
   last_error: string | null
+  blocked_until_open: number
 }
 
 function listOutbox(raw: import('node:sqlite').DatabaseSync): OutboxRow[] {
   return raw
     .prepare(
-      'SELECT event, status, attempts, next_attempt_at, created_at, last_error FROM notification_outbox ORDER BY created_at, event'
+      'SELECT event, status, attempts, next_attempt_at, created_at, last_error, blocked_until_open FROM notification_outbox ORDER BY created_at, event'
     )
     .all() as unknown as OutboxRow[]
 }
@@ -82,6 +83,7 @@ describe('scheduler notification timing (real migrations)', () => {
         next_attempt_at: graceSatisfied,
         created_at: graceSatisfied,
         last_error: null,
+        blocked_until_open: 0,
       },
     ])
     expect(notifyFetcher).toHaveBeenCalledTimes(1)
@@ -96,7 +98,7 @@ describe('scheduler notification timing (real migrations)', () => {
     })
   })
 
-  it('cancels a still-undelivered open notification when the incident resolves during the retry window', async () => {
+  it('holds resolution until an ambiguous opening notification is confirmed', async () => {
     const { database, raw } = createMigrationBackedD1Database()
     const failingNotify = vi.fn(async () => new Response(null, { status: 500 }))
     const okNotify = vi.fn(async () => new Response(null, { status: 202 }))
@@ -113,26 +115,24 @@ describe('scheduler notification timing (real migrations)', () => {
     expect(listOutbox(raw)).toEqual([
       {
         event: 'incident_opened',
-        status: 'failed',
+        status: 'retrying',
         attempts: 1,
         next_attempt_at: new Date(base + 7 * 60_000).toISOString(),
         created_at: graceSatisfied,
-        last_error: 'Incident resolved during notification grace period',
+        last_error: 'Webhook returned HTTP 500',
+        blocked_until_open: 0,
       },
       {
         event: 'incident_resolved',
-        status: 'delivered',
-        attempts: 1,
+        status: 'pending',
+        attempts: 0,
         next_attempt_at: recovery,
         created_at: recovery,
         last_error: null,
+        blocked_until_open: 1,
       },
     ])
-
-    const resolvedPayload = JSON.parse(
-      ((((okNotify.mock.calls as unknown as Array<[string, RequestInit]>)[0] ?? [])[1])?.body as string) ?? '{}'
-    ) as { event: string }
-
-    expect(resolvedPayload.event).toBe('incident_resolved')
+    expect(failingNotify).toHaveBeenCalledTimes(1)
+    expect(okNotify).not.toHaveBeenCalled()
   })
 })

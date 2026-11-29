@@ -34,6 +34,7 @@ export type ServiceRecord = {
   name: string
   group: string | null
   status: ServiceState
+  checkedAt: string | null
   uptimePercentage: number | null
   latencyMs: number | null
   history: UptimeWindowState[]
@@ -217,6 +218,7 @@ function isService(value: unknown): value is ServiceRecord {
     typeof value.id === 'string' && typeof value.name === 'string' &&
     (typeof value.group === 'string' || value.group === null) &&
     ['operational', 'degraded', 'outage', 'unknown'].includes(value.status as string) &&
+    (value.checkedAt === null || isTimestamp(value.checkedAt)) &&
     isPercent(value.uptimePercentage) && isLatency(value.latencyMs) && isHistory(value.history) &&
     (value.historyDays === undefined || (Array.isArray(value.historyDays) && value.historyDays.every(isUtcDay))) &&
     Array.isArray(value.locations) && value.locations.every((location) =>

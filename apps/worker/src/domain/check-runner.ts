@@ -1,7 +1,7 @@
 import type { StatusCheck } from '@pulseflare/schema'
 
 export type CheckRunResult = {
-  status: 'up' | 'down'
+  status: 'up' | 'down' | 'unknown'
   reason: string
   latencyMs?: number
   locationLabel?: string
@@ -144,9 +144,21 @@ function isSecureRemoteProbeUrl(value: string): boolean {
   }
 }
 
-function getProbeLocationLabel(check: StatusCheck): string | undefined {
+function getProxyLocationId(target: string | undefined): string {
+  if (!target) return 'proxy:unknown'
+
+  const mask = 0xffffffffffffffffn
+  let hash = 0xcbf29ce484222325n
+  for (const character of target) {
+    hash ^= BigInt(character.codePointAt(0) ?? 0)
+    hash = (hash * 0x100000001b3n) & mask
+  }
+  return `proxy:${hash.toString(16).padStart(16, '0')}`
+}
+
+export function getProbeLocationLabel(check: StatusCheck): string | undefined {
   if (check.probe?.kind === 'proxy') {
-    return 'proxy'
+    return getProxyLocationId(check.probe.target)
   }
 
   if (check.probe?.kind !== 'region') {
@@ -228,7 +240,7 @@ async function runRemoteProbe(
 
     if (!response.ok) {
       return {
-        status: 'down',
+        status: 'unknown',
         reason: `Remote probe request failed with ${response.status}`,
       }
     }
@@ -236,7 +248,7 @@ async function runRemoteProbe(
     const payload = parseRemoteProbePayload(await readResponseBody(response))
     if (!payload) {
       return {
-        status: 'down',
+        status: 'unknown',
         reason: 'Remote probe returned an invalid status payload',
       }
     }
@@ -244,7 +256,7 @@ async function runRemoteProbe(
     return payload
   } catch (error) {
     return {
-      status: 'down',
+      status: 'unknown',
       reason: error instanceof Error ? error.message : `Remote probe failed for ${endpoint}`,
     }
   }
@@ -263,7 +275,7 @@ export async function runConfiguredCheck(
     if (!check.probe.target || !isRemoteProbeUrl(check.probe.target)) {
       return withLocationLabel(
         {
-          status: 'down',
+          status: 'unknown',
           reason: 'Proxy probe target must be a valid HTTP(S) URL',
         },
         locationLabel
@@ -277,7 +289,7 @@ export async function runConfiguredCheck(
     if (!remoteProbeUrl) {
       return withLocationLabel(
         {
-          status: 'down',
+          status: 'unknown',
           reason: `No shared remote probe endpoint configured for region probe ${check.probe.target ?? 'unknown'}`,
         },
         locationLabel
@@ -287,7 +299,7 @@ export async function runConfiguredCheck(
     if (!isSecureRemoteProbeUrl(remoteProbeUrl)) {
       return withLocationLabel(
         {
-          status: 'down',
+          status: 'unknown',
           reason: 'Shared remote probe endpoint must use HTTPS',
         },
         locationLabel
@@ -297,7 +309,7 @@ export async function runConfiguredCheck(
     if (!remoteProbeToken) {
       return withLocationLabel(
         {
-          status: 'down',
+          status: 'unknown',
           reason: `No shared remote probe token configured for region probe ${check.probe.target ?? 'unknown'}`,
         },
         locationLabel

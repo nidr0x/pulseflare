@@ -16,7 +16,8 @@ CREATE TABLE IF NOT EXISTS services (
 
 CREATE TABLE IF NOT EXISTS service_status (
   service_id TEXT PRIMARY KEY REFERENCES services(id) ON DELETE CASCADE,
-  current_status TEXT NOT NULL CHECK (current_status IN ('up', 'down')),
+  current_status TEXT NOT NULL CHECK (current_status IN ('up', 'down', 'unknown')),
+  last_known_status TEXT CHECK (last_known_status IN ('up', 'down')),
   latest_reason TEXT,
   checked_at TEXT NOT NULL,
   failing_since TEXT,
@@ -59,9 +60,19 @@ CREATE TABLE IF NOT EXISTS daily_check_rollups (
   location_label TEXT NOT NULL,
   up_count INTEGER NOT NULL DEFAULT 0 CHECK (up_count >= 0),
   down_count INTEGER NOT NULL DEFAULT 0 CHECK (down_count >= 0),
+  unknown_count INTEGER NOT NULL DEFAULT 0 CHECK (unknown_count >= 0),
   last_latency_ms INTEGER CHECK (last_latency_ms IS NULL OR last_latency_ms >= 0),
   last_latency_at TEXT,
   PRIMARY KEY (service_id, day, location_label)
+);
+
+CREATE TABLE IF NOT EXISTS daily_service_rollups (
+  service_id TEXT NOT NULL REFERENCES services(id) ON DELETE CASCADE,
+  day TEXT NOT NULL,
+  up_count INTEGER NOT NULL DEFAULT 0 CHECK (up_count >= 0),
+  down_count INTEGER NOT NULL DEFAULT 0 CHECK (down_count >= 0),
+  unknown_count INTEGER NOT NULL DEFAULT 0 CHECK (unknown_count >= 0),
+  PRIMARY KEY (service_id, day)
 );
 
 CREATE TABLE IF NOT EXISTS notification_outbox (
@@ -78,13 +89,16 @@ CREATE TABLE IF NOT EXISTS notification_outbox (
   created_at TEXT NOT NULL,
   delivered_at TEXT,
   claimed_by TEXT,
-  claimed_until TEXT
+  claimed_until TEXT,
+  suppressed INTEGER NOT NULL DEFAULT 0 CHECK (suppressed IN (0, 1)),
+  blocked_until_open INTEGER NOT NULL DEFAULT 0 CHECK (blocked_until_open IN (0, 1))
 );
 
 CREATE TABLE IF NOT EXISTS scheduler_runs (
   id TEXT PRIMARY KEY,
   started_at TEXT NOT NULL,
   finished_at TEXT,
+  git_sha TEXT,
   status TEXT NOT NULL CHECK (status IN ('running', 'succeeded', 'failed')),
   services_checked INTEGER NOT NULL DEFAULT 0 CHECK (services_checked >= 0),
   up_count INTEGER NOT NULL DEFAULT 0 CHECK (up_count >= 0),
@@ -117,6 +131,7 @@ CREATE INDEX IF NOT EXISTS scheduler_runs_completed_finished_idx
   ON scheduler_runs(finished_at DESC)
   WHERE status IN ('succeeded', 'failed');
 CREATE INDEX IF NOT EXISTS daily_check_rollups_day_idx ON daily_check_rollups(day);
+CREATE INDEX IF NOT EXISTS daily_service_rollups_day_idx ON daily_service_rollups(day);
 CREATE INDEX IF NOT EXISTS incidents_resolved_order_idx
   ON incidents(resolved_at DESC, id DESC)
   WHERE status = 'resolved';
