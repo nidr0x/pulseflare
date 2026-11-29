@@ -1,4 +1,6 @@
-# Pulseflare
+<h1 align="center">
+  <img src="apps/web/public/brand/logo.svg" alt="Pulseflare" width="420" />
+</h1>
 
 Cloudflare-based uptime monitoring with a public status page.
 
