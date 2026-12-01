@@ -135,7 +135,7 @@ function createFakeDatabase(initial?: {
             async run() {
               if (query.includes('INSERT INTO notification_outbox')) {
                 const [id, providerId, event] = args as [string, string, string]
-                const insertForOpenIncident = query.includes('SELECT')
+                const insertForOpenIncident = query.includes('FROM incidents')
                 const incidentId = insertForOpenIncident
                   ? state.incidents.find(
                       (row) =>
@@ -145,6 +145,19 @@ function createFakeDatabase(initial?: {
                   : (args[3] as string)
 
                 if (!incidentId) return
+
+                if (
+                  !insertForOpenIncident &&
+                  query.includes("event = 'incident_opened'") &&
+                  !state.notifications.some(
+                    (row) =>
+                      row.incident_id === incidentId &&
+                      row.provider_id === providerId &&
+                      row.event === 'incident_opened'
+                  )
+                ) {
+                  return
+                }
 
                 const serviceId = args[insertForOpenIncident ? 3 : 4] as string
                 const payloadJson = insertForOpenIncident
@@ -793,6 +806,7 @@ describe('runScheduledChecks', () => {
   it('suppresses notifications while the affected service is under active maintenance', async () => {
     const { database, state } = createFakeDatabase()
     const notifyFetcher = vi.fn(async () => new Response(null, { status: 202 }))
+    const logger = createTestLogger()
 
     const env = {
       PULSEFLARE_D1: database,
@@ -823,10 +837,15 @@ describe('runScheduledChecks', () => {
       },
     }
 
-    await runScheduledChecks(env, async () => new Response('down', { status: 503 }), '2026-04-25T08:06:00.000Z', notifyFetcher)
+    await runScheduledChecks(env, async () => new Response('down', { status: 503 }), '2026-04-25T08:06:00.000Z', notifyFetcher, logger)
 
     expect(state.incidents).toHaveLength(1)
     expect(notifyFetcher).not.toHaveBeenCalled()
+    const events = logger.info.mock.calls.map(([message]) => JSON.parse(message as string))
+    expect(events.find((event) => event.event === 'incident.opened')).toMatchObject({
+      serviceId: 'api',
+      notificationsSuppressed: true,
+    })
   })
 
   it('keeps failed probe details and derives service state from all locations by default', async () => {
@@ -912,7 +931,7 @@ describe('runScheduledChecks', () => {
         locationLabel: 'region:fra',
         upCount: 0,
         downCount: 1,
-        latencyMs: 41,
+        latencyMs: null,
       }),
     ])
   })

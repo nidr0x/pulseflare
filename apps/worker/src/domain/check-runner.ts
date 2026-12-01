@@ -227,6 +227,7 @@ async function runRemoteProbe(
     })
 
     if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined)
       return {
         status: 'down',
         reason: `Remote probe request failed with ${response.status}`,
@@ -260,17 +261,20 @@ export async function runConfiguredCheck(
   const locationLabel = getProbeLocationLabel(check)
 
   if (check.probe?.kind === 'proxy') {
-    if (!check.probe.target || !isRemoteProbeUrl(check.probe.target)) {
+    if (!check.probe.target || !isRemoteProbeUrl(check.probe.target) || !isSecureRemoteProbeUrl(check.probe.target)) {
       return withLocationLabel(
         {
           status: 'down',
-          reason: 'Proxy probe target must be a valid HTTP(S) URL',
+          reason: 'Proxy probe target must be a valid HTTPS URL',
         },
         locationLabel
       )
     }
 
-    return withLocationLabel(await runRemoteProbe(check, check.probe.target, fetcher), locationLabel)
+    return withLocationLabel(
+      await runRemoteProbe(check, check.probe.target, fetcher, remoteProbeToken),
+      locationLabel
+    )
   }
 
   if (check.probe?.kind === 'region') {
@@ -324,6 +328,7 @@ export async function runConfiguredCheck(
     const latencyMs = Date.now() - startedAt
 
     if (check.expect?.status && !check.expect.status.includes(response.status)) {
+      await response.body?.cancel().catch(() => undefined)
       return {
         status: 'down',
         reason: `Expected HTTP status ${formatExpectedStatuses(check.expect.status)} but received ${response.status}`,
@@ -332,6 +337,7 @@ export async function runConfiguredCheck(
     }
 
     if (!check.expect?.status && (response.status < 200 || response.status >= 300)) {
+      await response.body?.cancel().catch(() => undefined)
       return {
         status: 'down',
         reason: `Expected a 2xx HTTP status but received ${response.status}`,
@@ -343,7 +349,12 @@ export async function runConfiguredCheck(
       ...(check.expect?.bodyIncludes ?? []),
       ...(check.expect?.bodyExcludes ?? []),
     ]
-    const bodyText = bodyExpectations.length > 0 ? await readResponseBody(response) : ''
+    let bodyText = ''
+    if (bodyExpectations.length > 0) {
+      bodyText = await readResponseBody(response)
+    } else {
+      await response.body?.cancel().catch(() => undefined)
+    }
 
     for (const expectedText of check.expect?.bodyIncludes ?? []) {
       if (!bodyText.includes(expectedText)) {

@@ -7,6 +7,10 @@ compatibility_date = "2026-04-18"
 enabled = true
 head_sampling_rate = 1
 
+[observability.traces]
+enabled = true
+head_sampling_rate = 1
+
 [assets]
 directory = "apps/web/dist"
 binding = "ASSETS"

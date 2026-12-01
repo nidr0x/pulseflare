@@ -132,6 +132,8 @@ function assertSchemaShape(scenario) {
   assert.ok(indexNames.includes('check_results_recorded_idx'))
   assert.ok(indexNames.includes('latency_points_recorded_idx'))
   assert.ok(indexNames.includes('daily_check_rollups_day_idx'))
+  assert.ok(indexNames.includes('incidents_opened_at_idx'))
+  assert.ok(indexNames.includes('scheduler_runs_status_finished_idx'))
 }
 
 const allMigrations = [
@@ -142,6 +144,7 @@ const allMigrations = [
   '0004_idempotency.sql',
   '0005_daily_rollups_and_incident_impact.sql',
   '0006_snapshot_state.sql',
+  '0007_query_indexes.sql',
 ]
 
 describe('D1 migrations', () => {
@@ -188,6 +191,7 @@ describe('D1 migrations', () => {
       copyMigrations(scenario, [
         '0005_daily_rollups_and_incident_impact.sql',
         '0006_snapshot_state.sql',
+        '0007_query_indexes.sql',
       ])
       applyMigrations(scenario)
 

@@ -86,10 +86,10 @@ function buildSummaryPayload(
   now: Date
 ) {
   const staleAfterMinutes = config.staleAfterMinutes ?? DEFAULT_STALE_AFTER_MINUTES
-  const records = config.services
+  const configuredStatuses = config.services
     .map((service) => statuses.get(service.id))
     .filter((record): record is PublicServiceStatusRecord => Boolean(record))
-    .filter((record) => !isStale(record.checkedAt, now, staleAfterMinutes))
+  const records = configuredStatuses.filter((record) => !isStale(record.checkedAt, now, staleAfterMinutes))
   const totalCount = config.services.length
   const upCount = records.filter((record) => record.status === 'up').length
   const downCount = records.filter((record) => record.status === 'down').length
@@ -107,7 +107,7 @@ function buildSummaryPayload(
     upCount,
     downCount,
     totalCount,
-    checkedAt: getLatestCheckedAt([...statuses.values()]),
+    checkedAt: getLatestCheckedAt(configuredStatuses),
     staleAfterMinutes,
   }
 }
@@ -213,16 +213,6 @@ async function getRuntimeServiceStatuses(env: unknown): Promise<Map<string, Publ
   return new Map(records.map((record) => [record.id, record]))
 }
 
-async function getRuntimeServiceHistory(env: unknown, now: Date): Promise<Map<string, PublicServiceHistoryRecord>> {
-  const database = getWorkerDatabase(env)
-
-  if (!database) {
-    return new Map()
-  }
-
-  return getPublicServiceHistory(database, now, HISTORY_WINDOW_DAYS)
-}
-
 /**
  * Builds the services slice of the public payloads from raw repository data.
  * Shared by the routes (live fallback) and the scheduler, which materializes
@@ -231,13 +221,17 @@ async function getRuntimeServiceHistory(env: unknown, now: Date): Promise<Map<st
 export async function buildRuntimeServicesPayload(
   config: StatusConfig,
   database: D1Database,
-  now: Date
+  now: Date,
+  preloadedStatuses?: Map<string, PublicServiceStatusRecord>
 ): Promise<unknown[]> {
   const [statusRecords, history] = await Promise.all([
-    listPublicServiceStatuses(database),
+    preloadedStatuses
+      ? Promise.resolve<PublicServiceStatusRecord[] | null>(null)
+      : listPublicServiceStatuses(database),
     getPublicServiceHistory(database, now, HISTORY_WINDOW_DAYS),
   ])
-  const statuses = new Map(statusRecords.map((record) => [record.id, record]))
+  const statuses =
+    preloadedStatuses ?? new Map((statusRecords ?? []).map((record) => [record.id, record]))
   const staleAfterMinutes = config.staleAfterMinutes ?? DEFAULT_STALE_AFTER_MINUTES
 
   return config.services.map((service) =>
@@ -464,27 +458,38 @@ export async function handlePublicMaintenance(env: unknown, now = new Date()): P
 export async function handlePublicSnapshot(env: unknown, now = new Date()): Promise<Response> {
   const config = getRuntimeConfig(env)
   const database = getWorkerDatabase(env)
-  const statuses = await getRuntimeServiceStatuses(env)
 
-  // Prefer the scheduler-materialized services payload: it avoids rescanning
-  // 90 days of rollups on every cold cache miss. The read happens before any
-  // history query so a fresh row skips the heavy scan entirely.
-  let services: unknown[]
-  let summaryStatuses = statuses
+  if (!database) {
+    const statuses = new Map<string, PublicServiceStatusRecord>()
+    const services = await buildServicesPayload(env, now)
 
-  const resolved = database
-    ? await resolveFreshMaterializedServices(database, config, now, statuses)
-    : null
-  if (resolved) {
-    services = resolved.services
-    summaryStatuses = resolved.statuses
-  } else if (database) {
-    services = await buildRuntimeServicesPayload(config, database, now)
-  } else {
-    services = await buildServicesPayload(env, now)
+    return publicJson({
+      product: buildPublicProduct(config),
+      summary: buildSummaryPayload(config, statuses, now),
+      services,
+      incidents: [],
+      maintenance: buildMaintenancePayload(config, now),
+    })
   }
 
-  const incidents = database ? await listPublicIncidents(database) : []
+  // Prefer the scheduler-materialized services payload: it avoids rescanning
+  // 90 days of rollups on every cold cache miss while reading status, snapshot,
+  // and incidents in parallel.
+  const [statuses, materialized, incidents] = await Promise.all([
+    getRuntimeServiceStatuses(env),
+    readMaterializedSnapshotServices(database),
+    listPublicIncidents(database),
+  ])
+
+  const resolved =
+    materialized && isMaterializedSnapshotFresh(materialized.updatedAt, now)
+      ? resolveMaterializedServices(materialized.services, config, statuses, materialized.updatedAt, now)
+      : null
+
+  const services = resolved
+    ? resolved.services
+    : await buildRuntimeServicesPayload(config, database, now, statuses)
+  const summaryStatuses = resolved ? resolved.statuses : statuses
 
   return publicJson({
     product: buildPublicProduct(config),

@@ -147,9 +147,7 @@ describe('scheduler lifecycle (real migrations)', () => {
         location_label: 'default',
         up_count: 0,
         down_count: 2,
-        // Failed HTTP checks still record their observed latency; the value is
-        // a real elapsed-time measurement, so only assert the type here.
-        last_latency_ms: expect.any(Number),
+        last_latency_ms: null,
       },
     ])
 
@@ -158,6 +156,87 @@ describe('scheduler lifecycle (real migrations)', () => {
     }
 
     expect(incidents.count).toBe(1)
+  })
+
+  it('does not overwrite recorded healthy latency when a later check fails', async () => {
+    const { database, raw } = createMigrationBackedD1Database()
+    const env = createEnv(database, [apiService()])
+    const firstCheck = new Date(base).toISOString()
+    const secondCheck = new Date(base + 6 * 60_000).toISOString()
+
+    await runScheduledChecks(env, upProbe, firstCheck, upProbe, silentLogger)
+    const initialRow = raw
+      .prepare('SELECT last_latency_ms, last_latency_at FROM daily_check_rollups WHERE service_id = ?')
+      .get('api') as { last_latency_ms: number | null; last_latency_at: string | null }
+
+    expect(initialRow.last_latency_ms).toEqual(expect.any(Number))
+    expect(initialRow.last_latency_at).toBe(firstCheck)
+
+    await runScheduledChecks(env, downProbe, secondCheck, upProbe, silentLogger)
+    const afterDownRow = raw
+      .prepare('SELECT up_count, down_count, last_latency_ms, last_latency_at FROM daily_check_rollups WHERE service_id = ?')
+      .get('api') as { up_count: number; down_count: number; last_latency_ms: number | null; last_latency_at: string | null }
+
+    expect(afterDownRow).toEqual({
+      up_count: 1,
+      down_count: 1,
+      last_latency_ms: initialRow.last_latency_ms,
+      last_latency_at: firstCheck,
+    })
+  })
+
+  it('does not send a phantom resolved webhook when an incident opened during maintenance recovers afterwards', async () => {
+    const { database, raw } = createMigrationBackedD1Database()
+    const infoLogs: string[] = []
+    const logger = {
+      info(message: string) {
+        infoLogs.push(message)
+      },
+      warn() {},
+      error() {},
+    } as unknown as ObservabilityLogger
+    const notifyFetcher = vi.fn(async () => new Response(null, { status: 202 }))
+    const maintenanceStart = new Date(base - 60_000).toISOString()
+    const duringMaintenance = new Date(base).toISOString()
+    const maintenanceEnd = new Date(base + 3 * 60_000).toISOString()
+    const afterMaintenance = new Date(base + 5 * 60_000).toISOString()
+
+    const env = {
+      PULSEFLARE_D1: database,
+      STATUS_CONFIG: {
+        site: { name: 'Pulseflare' },
+        services: [{ ...apiService(), failureThreshold: 1, recoveryThreshold: 1 }],
+        notifications: {
+          providers: [{ id: 'ops', type: 'webhook', url: 'https://hooks.example.com/status' }],
+        },
+        maintenances: [
+          {
+            id: 'maint-1',
+            title: 'Scheduled work',
+            body: 'Working on API.',
+            start: maintenanceStart,
+            end: maintenanceEnd,
+            services: ['api'],
+          },
+        ],
+      },
+    } as never
+
+    await runScheduledChecks(env, downProbe, duringMaintenance, notifyFetcher, logger)
+    await runScheduledChecks(env, upProbe, afterMaintenance, notifyFetcher, logger)
+
+    const incidents = raw.prepare('SELECT status FROM incidents').all() as Array<{ status: string }>
+    expect(incidents).toEqual([{ status: 'resolved' }])
+    expect(raw.prepare('SELECT COUNT(*) AS count FROM notification_outbox').get()).toMatchObject({ count: 0 })
+    expect(notifyFetcher).not.toHaveBeenCalled()
+    expect(
+      infoLogs
+        .map((entry) => JSON.parse(entry) as { event: string; notificationsSuppressed?: boolean })
+        .find((entry) => entry.event === 'incident.opened')
+    ).toMatchObject({
+      event: 'incident.opened',
+      notificationsSuppressed: true,
+    })
   })
 
   it('rolls back an opening incident when its outbox insert fails', async () => {
