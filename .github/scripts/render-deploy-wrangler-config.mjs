@@ -1,6 +1,14 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 
+function assertSingleLineValue(value, label) {
+  if (typeof value !== 'string' || value.length === 0 || /[\r\n]/.test(value)) {
+    throw new Error(`${label} must be a non-empty single-line string`)
+  }
+
+  return value
+}
+
 function replaceSingle(source, pattern, replacement, label) {
   if (!pattern.test(source)) {
     throw new Error(`Could not find ${label} in Wrangler config`)
@@ -51,12 +59,17 @@ export function renderDeployWranglerConfig({
     throw new Error('workerName, databaseName, and databaseId are required')
   }
 
+  assertSingleLineValue(workerName, 'workerName')
+  assertSingleLineValue(databaseName, 'databaseName')
+  assertSingleLineValue(databaseId, 'databaseId')
+  assertSingleLineValue(checkCron, 'checkCron')
+
   let config = readFileSync(sourcePath, 'utf8')
 
-  config = replaceSingle(config, /^name = ".*"$/m, `name = "${workerName}"`, 'worker name')
-  config = replaceSingle(config, /^database_name = ".*"$/m, `database_name = "${databaseName}"`, 'D1 database name')
-  config = replaceSingle(config, /^database_id = ".*"$/m, `database_id = "${databaseId}"`, 'D1 database id')
-  config = replaceSingle(config, /^crons = \[".*"\]$/m, `crons = ["${checkCron}"]`, 'cron trigger')
+  config = replaceSingle(config, /^name = ".*"$/m, `name = ${JSON.stringify(workerName)}`, 'worker name')
+  config = replaceSingle(config, /^database_name = ".*"$/m, `database_name = ${JSON.stringify(databaseName)}`, 'D1 database name')
+  config = replaceSingle(config, /^database_id = ".*"$/m, `database_id = ${JSON.stringify(databaseId)}`, 'D1 database id')
+  config = replaceSingle(config, /^crons = \[".*"\]$/m, `crons = [${JSON.stringify(checkCron)}]`, 'cron trigger')
   config = addRemoteProbeUrl(config, remoteProbeUrl)
 
   writeFileSync(outputPath, config)
