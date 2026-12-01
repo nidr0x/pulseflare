@@ -26,13 +26,22 @@ function createFakeDatabase(
               runs.push(args)
 
               if (query.includes('INSERT INTO notification_outbox')) {
-                const insertForOpenIncident = query.includes('SELECT')
+                const insertForOpenIncident = query.includes('FROM incidents')
                 const [id, providerId, event] = args as [string, string, string]
                 const incidentId = insertForOpenIncident ? openIncidentId : (args[3] as string)
                 const serviceId = args[insertForOpenIncident ? 3 : 4] as string
                 const payloadJson = insertForOpenIncident
                   ? JSON.stringify({ ...(JSON.parse(args[4] as string) as Record<string, unknown>), incidentId })
                   : (args[5] as string)
+
+                if (
+                  !insertForOpenIncident &&
+                  query.includes("event = 'incident_opened'") &&
+                  !outbox.some((row) => row[3] === incidentId && row[1] === providerId && row[2] === 'incident_opened')
+                ) {
+                  return
+                }
+
                 const deliveryKey = [incidentId, providerId, event].join('|')
                 const duplicate = outbox.some((row) => [row[3], row[1], row[2]].join('|') === deliveryKey)
 
@@ -106,6 +115,19 @@ describe('notification engine', () => {
 
     expect(outbox[0]?.[3]).toBe('persisted-incident')
     expect(JSON.parse(String(outbox[0]?.[5])).incidentId).toBe('persisted-incident')
+  })
+
+  it('does not enqueue incident_resolved when no incident_opened notification was queued', async () => {
+    const { database, outbox } = createFakeDatabase([])
+
+    await enqueueNotificationDispatches(database, config, {
+      mutation: { action: 'resolve', status: 'resolved', latestReason: 'Recovered' },
+      incidentId: 'incident-1',
+      serviceId: 'api',
+      occurredAt: '2026-04-25T08:10:00.000Z',
+    })
+
+    expect(outbox).toHaveLength(0)
   })
 
   it('does not enqueue the same incident delivery twice', async () => {

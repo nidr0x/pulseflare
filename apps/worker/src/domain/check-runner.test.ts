@@ -73,6 +73,7 @@ describe('runConfiguredCheck', () => {
   it('does not consume the response body when no body assertion is configured', async () => {
     const response = new Response('unused', { status: 200 })
     const bodyReader = vi.spyOn(response, 'text')
+    const bodyCancel = vi.spyOn(response.body!, 'cancel')
     const fetcher = vi.fn(async () => response)
 
     await expect(
@@ -87,6 +88,26 @@ describe('runConfiguredCheck', () => {
     ).resolves.toMatchObject({ status: 'up' })
 
     expect(bodyReader).not.toHaveBeenCalled()
+    expect(bodyCancel).toHaveBeenCalledTimes(1)
+  })
+
+  it('cancels the response body on HTTP status mismatch', async () => {
+    const response = new Response('service unavailable', { status: 503 })
+    const bodyCancel = vi.spyOn(response.body!, 'cancel')
+    const fetcher = vi.fn(async () => response)
+
+    await expect(
+      runConfiguredCheck(
+        {
+          type: 'http',
+          url: 'https://api.example.com/health',
+          expect: { status: [200], bodyIncludes: ['ok'] },
+        },
+        fetcher
+      )
+    ).resolves.toMatchObject({ status: 'down' })
+
+    expect(bodyCancel).toHaveBeenCalledTimes(1)
   })
 
   it('fails safely when an asserted response body exceeds the memory limit', async () => {
@@ -149,10 +170,14 @@ describe('runConfiguredCheck', () => {
     })
   })
 
-  it('routes proxied HTTP checks through the configured probe endpoint', async () => {
+  it('routes proxied HTTP checks through the configured HTTPS probe endpoint and supports optional auth', async () => {
     const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       expect(String(input)).toBe('https://probe.example.com/run')
       expect(init?.method).toBe('POST')
+      expect(init?.headers).toEqual({
+        'content-type': 'application/json',
+        authorization: 'Bearer proxy-secret',
+      })
 
       return Response.json({
         status: 'up',
@@ -171,13 +196,40 @@ describe('runConfiguredCheck', () => {
             target: 'https://probe.example.com/run',
           },
         },
-        fetcher
+        fetcher,
+        undefined,
+        undefined,
+        'proxy-secret'
       )
     ).resolves.toMatchObject({
       status: 'up',
       latencyMs: 42,
       locationLabel: 'proxy',
     })
+  })
+
+  it('rejects non-HTTPS proxy probe targets', async () => {
+    const fetcher = vi.fn() as typeof fetch
+
+    await expect(
+      runConfiguredCheck(
+        {
+          type: 'http',
+          url: 'https://api.example.com/health',
+          probe: {
+            kind: 'proxy',
+            target: 'http://probe.example.com/run',
+          },
+        },
+        fetcher
+      )
+    ).resolves.toEqual({
+      status: 'down',
+      reason: 'Proxy probe target must be a valid HTTPS URL',
+      locationLabel: 'proxy',
+    })
+
+    expect(fetcher).not.toHaveBeenCalled()
   })
 
   it('authenticates regional probes and applies the check timeout', async () => {

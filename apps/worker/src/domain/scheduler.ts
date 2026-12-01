@@ -746,7 +746,7 @@ export async function runScheduledChecks(
         }
         locationCounts[checkResult.status === 'up' ? 'upCount' : 'downCount'] += 1
 
-        if (typeof checkResult.latencyMs === 'number') {
+        if (checkResult.status === 'up' && typeof checkResult.latencyMs === 'number') {
           locationCounts.latencies.push(checkResult.latencyMs)
         }
 
@@ -842,7 +842,7 @@ export async function runScheduledChecks(
         )
       }
 
-      if (mutation.action === 'open' && !suppressOpenNotification) {
+      if (mutation.action === 'open') {
         const persistedIncident = await findOpenIncident(database, service.id)
         if (!persistedIncident) {
           throw new Error(`Open incident was not persisted for service ${service.id}`)
@@ -888,7 +888,17 @@ export async function runScheduledChecks(
     return summary
   } catch (error) {
     if (runStarted) {
-      await failSchedulerRun(database, runId, new Date().toISOString(), error)
+      try {
+        await failSchedulerRun(database, runId, new Date().toISOString(), error)
+      } catch (cleanupError) {
+        emitObservabilityEvent(
+          'error',
+          'scheduler.run.fail_record_failed',
+          { runId, error: getObservabilityError(cleanupError) },
+          logger
+        )
+      }
+
       emitObservabilityEvent(
         'error',
         'scheduler.run.failed',
@@ -899,6 +909,15 @@ export async function runScheduledChecks(
     throw error
   } finally {
     await leaseGuard.stop()
-    await releaseSchedulerLease(database, new Date().toISOString(), runId)
+    try {
+      await releaseSchedulerLease(database, new Date().toISOString(), runId)
+    } catch (releaseError) {
+      emitObservabilityEvent(
+        'error',
+        'scheduler.lease.release_failed',
+        { runId, error: getObservabilityError(releaseError) },
+        logger
+      )
+    }
   }
 }

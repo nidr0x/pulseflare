@@ -515,6 +515,9 @@ describe('/api/public/services', () => {
     expect(servicesPayload.services).toHaveLength(2)
     expect(servicesDatabase.queries.some((query) => query.includes('FROM daily_check_rollups'))).toBe(true)
     expect(snapshotDatabase.queries.some((query) => query.includes('FROM daily_check_rollups'))).toBe(true)
+    expect(
+      snapshotDatabase.queries.filter((query) => query.includes('LEFT JOIN service_status'))
+    ).toHaveLength(1)
   })
 })
 

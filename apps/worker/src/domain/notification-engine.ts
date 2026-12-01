@@ -122,39 +122,6 @@ function appendWebhookQueryParams(url: URL, body: Record<string, unknown>): void
   }
 }
 
-export async function dispatchNotification(
-  provider: StatusNotificationProvider,
-  context: NotificationPayloadContext,
-  fetcher: typeof fetch = globalThis.fetch
-): Promise<void> {
-  const method = provider.method ?? 'POST'
-  const body = buildProviderBody(provider, context)
-  const headers = new Headers(provider.headers)
-
-  if (method === 'GET') {
-    const url = new URL(provider.url)
-    appendWebhookQueryParams(url, body)
-
-    await fetcher(url.toString(), {
-      method: 'GET',
-      headers,
-      signal: AbortSignal.timeout(DEFAULT_WEBHOOK_TIMEOUT_MS),
-    })
-    return
-  }
-
-  if (!headers.has('content-type')) {
-    headers.set('content-type', 'application/json')
-  }
-
-  await fetcher(provider.url, {
-    method,
-    headers,
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(DEFAULT_WEBHOOK_TIMEOUT_MS),
-  })
-}
-
 export function prepareNotificationDispatches(
   database: D1Database,
   config: StatusConfig,
@@ -219,7 +186,13 @@ export function prepareNotificationDispatches(
                 INSERT INTO notification_outbox (
                   id, provider_id, event, incident_id, service_id, payload_json,
                   status, attempts, next_attempt_at, last_error, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?, NULL, ?)
+                )
+                SELECT ?, ?, ?, ?, ?, ?, 'pending', 0, ?, NULL, ?
+                WHERE EXISTS (
+                  SELECT 1
+                  FROM notification_outbox
+                  WHERE incident_id = ? AND provider_id = ? AND event = 'incident_opened'
+                )
                 ON CONFLICT DO NOTHING
               `
             )
@@ -231,7 +204,9 @@ export function prepareNotificationDispatches(
               input.serviceId,
               JSON.stringify({ ...payload, event: dispatch.event }),
               nextAttemptAt,
-              input.occurredAt
+              input.occurredAt,
+              input.incidentId,
+              dispatch.providerId
             )
 
     return statement
@@ -335,8 +310,12 @@ async function deliverNotification(
     signal: AbortSignal.timeout(DEFAULT_WEBHOOK_TIMEOUT_MS),
   })
 
-  if (!response.ok) {
-    throw new Error(`Webhook returned HTTP ${response.status}`)
+  try {
+    if (!response.ok) {
+      throw new Error(`Webhook returned HTTP ${response.status}`)
+    }
+  } finally {
+    await response.body?.cancel().catch(() => undefined)
   }
 }
 

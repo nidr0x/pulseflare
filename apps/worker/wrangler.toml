@@ -7,6 +7,10 @@ compatibility_date = "2026-04-18"
 enabled = true
 head_sampling_rate = 1
 
+[observability.traces]
+enabled = true
+head_sampling_rate = 1
+
 [assets]
 directory = "../web/dist"
 binding = "ASSETS"
@@ -20,3 +24,4 @@ crons = ["* * * * *"]
 binding = "PULSEFLARE_D1"
 database_name = "pulseflare_d1"
 database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
