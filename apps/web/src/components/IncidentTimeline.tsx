@@ -1,4 +1,5 @@
 import type { IncidentRecord, MaintenanceRecord, PublicServiceOption, SnapshotLoadState } from '../lib/api'
+import { formatTimestamp } from '../lib/format'
 
 type IncidentTimelineProps = {
   incidents: IncidentRecord[]
@@ -26,16 +27,6 @@ type TimelineEntry =
       entryType: 'maintenance'
       sortAt: string
     })
-
-function formatTimestamp(value: string): string {
-  return new Intl.DateTimeFormat('en-GB', {
-    day: '2-digit',
-    month: 'short',
-    hour: '2-digit',
-    minute: '2-digit',
-    timeZoneName: 'short',
-  }).format(new Date(value))
-}
 
 function matchesService(services: string[], selectedService: string | undefined): boolean {
   if (!selectedService || selectedService === 'all') {

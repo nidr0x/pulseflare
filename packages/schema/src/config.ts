@@ -117,10 +117,50 @@ function assertPositiveInteger(value: unknown, label: string): asserts value is 
   }
 }
 
+type ParsedUrl = { protocol: string; hostname: string; port: string }
+type UrlConstructor = new (input: string) => ParsedUrl
+
+function parseUrl(value: string, label: string): ParsedUrl {
+  const UrlCtor = (globalThis as { URL?: UrlConstructor }).URL
+  if (!UrlCtor) {
+    throw new Error(`Invalid ${label}`)
+  }
+
+  try {
+    return new UrlCtor(value)
+  } catch {
+    throw new Error(`Invalid ${label}`)
+  }
+}
+
 function assertHttpUrl(value: unknown, label: string): asserts value is string {
   assertNonEmptyString(value, label)
 
-  if (!/^https?:\/\/[^\s]+$/i.test(value)) {
+  const parsed = parseUrl(value, label)
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(`Invalid ${label}`)
+  }
+}
+
+function assertHttpsUrl(value: unknown, label: string): asserts value is string {
+  assertNonEmptyString(value, label)
+
+  const parsed = parseUrl(value, label)
+  if (parsed.protocol !== 'https:') {
+    throw new Error(`Invalid ${label}`)
+  }
+}
+
+function assertTcpTarget(value: unknown, label: string): asserts value is string {
+  assertNonEmptyString(value, label)
+
+  const parsed = parseUrl(`tcp://${value}`, label)
+  if (!parsed.hostname || !parsed.port) {
+    throw new Error(`Invalid ${label}`)
+  }
+
+  const port = Number(parsed.port)
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error(`Invalid ${label}`)
   }
 }
@@ -145,13 +185,13 @@ function assertStringArray(value: unknown, label: string): asserts value is stri
   }
 }
 
-function assertNumberArray(value: unknown, label: string): asserts value is number[] {
+function assertHttpStatusArray(value: unknown, label: string): asserts value is number[] {
   if (!Array.isArray(value)) {
     throw new Error(`Invalid ${label}`)
   }
 
   for (const [index, item] of value.entries()) {
-    if (typeof item !== 'number' || !Number.isInteger(item) || item < 0) {
+    if (typeof item !== 'number' || !Number.isInteger(item) || item < 100 || item > 599) {
       throw new Error(`Invalid ${label} ${index}`)
     }
   }
@@ -174,10 +214,22 @@ function assertStatusProbe(value: unknown, label: string): asserts value is Stat
     throw new Error(`Invalid ${label} kind`)
   }
 
+  if (value.kind === 'region') {
+    assertNonEmptyString(value.target, `${label} target`)
+    return
+  }
+
+  if (value.kind === 'proxy') {
+    assertHttpsUrl(value.target, `${label} target`)
+    return
+  }
+
   if (value.target !== undefined) {
     assertNonEmptyString(value.target, `${label} target`)
   }
 }
+
+const MAX_CHECK_TIMEOUT_MS = 30_000
 
 function assertStatusCheck(value: unknown, serviceId: string, index: number): asserts value is StatusCheck {
   assertRecord(value, `service ${serviceId} check ${index}`)
@@ -187,13 +239,18 @@ function assertStatusCheck(value: unknown, serviceId: string, index: number): as
   }
 
   if (value.timeoutMs !== undefined) {
-    if (typeof value.timeoutMs !== 'number' || !Number.isInteger(value.timeoutMs) || value.timeoutMs < 0) {
+    if (
+      typeof value.timeoutMs !== 'number' ||
+      !Number.isInteger(value.timeoutMs) ||
+      value.timeoutMs < 1 ||
+      value.timeoutMs > MAX_CHECK_TIMEOUT_MS
+    ) {
       throw new Error(`Invalid service ${serviceId} check ${index} timeoutMs`)
     }
   }
 
   if (value.type === 'http') {
-    assertNonEmptyString(value.url, `service ${serviceId} check ${index} url`)
+    assertHttpUrl(value.url, `service ${serviceId} check ${index} url`)
 
     if (value.method !== undefined) {
       assertNonEmptyString(value.method, `service ${serviceId} check ${index} method`)
@@ -213,7 +270,7 @@ function assertStatusCheck(value: unknown, serviceId: string, index: number): as
       assertRecord(value.expect, `service ${serviceId} check ${index} expect`)
 
       if (value.expect.status !== undefined) {
-        assertNumberArray(value.expect.status, `service ${serviceId} check ${index} expect status`)
+        assertHttpStatusArray(value.expect.status, `service ${serviceId} check ${index} expect status`)
       }
 
       if (value.expect.bodyIncludes !== undefined) {
@@ -229,7 +286,7 @@ function assertStatusCheck(value: unknown, serviceId: string, index: number): as
   }
 
   if (value.type === 'tcp') {
-    assertNonEmptyString(value.target, `service ${serviceId} check ${index} target`)
+    assertTcpTarget(value.target, `service ${serviceId} check ${index} target`)
     return
   }
 

@@ -5,7 +5,6 @@
 <p align="center">
   <a href="https://github.com/nidr0x/pulseflare/actions/workflows/deploy.yml"><img src="https://github.com/nidr0x/pulseflare/actions/workflows/deploy.yml/badge.svg?branch=main" alt="GitHub Actions workflow status"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/nidr0x/pulseflare" alt="Apache 2.0 license"></a>
-  <a href="README_zh-CN.md">简体中文</a>
 </p>
 
 <p align="center">
