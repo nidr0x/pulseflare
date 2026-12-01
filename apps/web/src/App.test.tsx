@@ -14,6 +14,7 @@ import {
   mergeSummaryIntoSnapshot,
   PUBLIC_REFRESH_INTERVAL_MS,
 } from './lib/api'
+import { formatHistoryDate, formatShortDate, formatTimestamp } from './lib/format'
 import { scheduleUtcDayChange } from './lib/utc-day'
 import { HomePage } from './routes/HomePage'
 import { IncidentsPage } from './routes/IncidentsPage'
@@ -502,5 +503,14 @@ describe('App', () => {
 
     expect(freshness.state).toBe('waiting')
     expect(freshness.ageMs).toBeNull()
+  })
+
+  it('formats timestamps, history dates, and short dates with safe fallbacks', () => {
+    expect(formatTimestamp('not-a-timestamp')).toBe('an unknown time')
+    expect(formatTimestamp('2026-04-25T08:05:00.000Z')).toMatch(/25 Apr/)
+    expect(formatHistoryDate('2026-04-25')).toBe('Saturday, 25 April 2026')
+    expect(formatHistoryDate('invalid')).toBe('Unknown date')
+    expect(formatShortDate('2026-04-25')).toBe('25 Apr')
+    expect(formatShortDate(undefined)).toBe('Unknown date')
   })
 })

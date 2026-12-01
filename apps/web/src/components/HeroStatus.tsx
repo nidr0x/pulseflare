@@ -6,6 +6,7 @@ import {
   type SnapshotLoadState,
   type StatusSnapshot,
 } from '../lib/api'
+import { formatTimestamp } from '../lib/format'
 
 type HeroStatusProps = {
   product: StatusSnapshot['product']
@@ -20,19 +21,7 @@ function formatCheckedAt(value: string | null): string {
     return 'Awaiting first successful check'
   }
 
-  const checkedAt = new Date(value)
-
-  if (Number.isNaN(checkedAt.getTime())) {
-    return 'an unknown time'
-  }
-
-  return new Intl.DateTimeFormat('en-GB', {
-    day: '2-digit',
-    month: 'short',
-    hour: '2-digit',
-    minute: '2-digit',
-    timeZoneName: 'short',
-  }).format(checkedAt)
+  return formatTimestamp(value)
 }
 
 export function HeroStatus({ product, summary, loadState = 'ready', now, onRetry }: HeroStatusProps) {

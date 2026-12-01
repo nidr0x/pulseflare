@@ -1,6 +1,7 @@
 import { memo, useEffect, useState } from 'react'
 
 import type { ServiceRecord, SnapshotLoadState, UptimeWindowState } from '../lib/api'
+import { formatHistoryDate, formatShortDate } from '../lib/format'
 import { scheduleUtcDayChange } from '../lib/utc-day'
 
 type ServiceGroupListProps = {
@@ -71,28 +72,11 @@ function formatWindowLabel(value: UptimeWindowState): string {
   return value === 'up' ? 'Operational' : value === 'degraded' ? 'Degraded' : value === 'down' ? 'Outage' : 'No data'
 }
 
-function formatHistoryDate(value: string): string {
-  return new Intl.DateTimeFormat('en-GB', {
-    weekday: 'long',
-    day: 'numeric',
-    month: 'long',
-    year: 'numeric',
-    timeZone: 'UTC',
-  }).format(new Date(`${value}T12:00:00Z`))
-}
-
 function formatRegionalChecksLabel(day: string | undefined, today: string): string {
   if (!day) return 'Regional checks (UTC)'
   return day === today
     ? 'Regional checks today (UTC)'
     : `Regional checks ${formatHistoryDate(day)} (UTC)`
-}
-
-function formatShortDate(value: string | undefined): string {
-  if (!value) return 'Unknown date'
-  return new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' }).format(
-    new Date(`${value}T12:00:00Z`)
-  )
 }
 
 function summarizeHistory(history: UptimeWindowState[]): Record<UptimeWindowState, number> {

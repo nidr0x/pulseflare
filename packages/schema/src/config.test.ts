@@ -303,4 +303,87 @@ describe('status config', () => {
       })
     ).toThrow(/duplicate notification provider id: ops/i)
   })
+
+  it('rejects invalid HTTP check URLs, out-of-range timeouts, and non-HTTP status codes', () => {
+    const base = {
+      site: { name: 'Acme Status' },
+      notifications: { providers: [] },
+      maintenances: [],
+    }
+
+    expect(() =>
+      parseStatusConfig({
+        ...base,
+        services: [{ id: 'api', name: 'API', checks: [{ type: 'http', url: 'not-a-url' }] }],
+      })
+    ).toThrow(/invalid service api check 0 url/i)
+
+    expect(() =>
+      parseStatusConfig({
+        ...base,
+        services: [{ id: 'api', name: 'API', checks: [{ type: 'http', url: 'ftp://api.example.com' }] }],
+      })
+    ).toThrow(/invalid service api check 0 url/i)
+
+    for (const timeoutMs of [0, -1, 30_001]) {
+      expect(() =>
+        parseStatusConfig({
+          ...base,
+          services: [{ id: 'api', name: 'API', checks: [{ type: 'http', url: 'https://a.dev', timeoutMs }] }],
+        })
+      ).toThrow(/invalid service api check 0 timeoutMs/i)
+    }
+
+    for (const status of [99, 600]) {
+      expect(() =>
+        parseStatusConfig({
+          ...base,
+          services: [
+            { id: 'api', name: 'API', checks: [{ type: 'http', url: 'https://a.dev', expect: { status: [status] } }] },
+          ],
+        })
+      ).toThrow(/invalid service api check 0 expect status/i)
+    }
+  })
+
+  it('rejects malformed TCP targets and incomplete region or proxy probes', () => {
+    const base = {
+      site: { name: 'Acme Status' },
+      notifications: { providers: [] },
+      maintenances: [],
+    }
+
+    for (const target of ['redis.example.com', 'redis.example.com:0', 'redis.example.com:70000']) {
+      expect(() =>
+        parseStatusConfig({
+          ...base,
+          services: [{ id: 'redis', name: 'Redis', checks: [{ type: 'tcp', target }] }],
+        })
+      ).toThrow(/invalid service redis check 0 target/i)
+    }
+
+    expect(() =>
+      parseStatusConfig({
+        ...base,
+        services: [
+          { id: 'api', name: 'API', checks: [{ type: 'http', url: 'https://a.dev', probe: { kind: 'region' } }] },
+        ],
+      })
+    ).toThrow(/invalid service api check 0 probe target/i)
+
+    for (const probeTarget of [undefined, 'http://probe.example.com/run']) {
+      expect(() =>
+        parseStatusConfig({
+          ...base,
+          services: [
+            {
+              id: 'api',
+              name: 'API',
+              checks: [{ type: 'http', url: 'https://a.dev', probe: { kind: 'proxy', target: probeTarget } }],
+            },
+          ],
+        })
+      ).toThrow(/invalid service api check 0 probe target/i)
+    }
+  })
 })

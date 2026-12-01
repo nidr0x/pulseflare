@@ -197,6 +197,16 @@ export default function App() {
     }
 
     window.history.pushState({}, '', nextPath)
+
+    if (nextPath === '/incidents' && (snapshot.services.length > 0 || snapshot.summary.checkedAt !== null)) {
+      setIncidentPageData({
+        product: snapshot.product,
+        services: snapshot.services.map(({ id, name }) => ({ id, name })),
+        incidents: snapshot.incidents,
+        maintenance: snapshot.maintenance,
+      })
+    }
+
     startTransition(() => {
       setPathname(nextPath)
     })
@@ -252,9 +262,11 @@ export default function App() {
         ref={mainRef}
         tabIndex={-1}
       >
-        {snapshotLoadState === 'error' && pathname === '/' ? (
+        {snapshotLoadState === 'error' &&
+        pathname === '/incidents' &&
+        incidentPageData.incidents.length + incidentPageData.maintenance.length > 0 ? (
           <p className="sync-notice" role="status">
-            Live status data is unavailable. Retrying automatically.
+            Live incident history is unavailable. Retrying automatically.
           </p>
         ) : null}
         {pathname === '/incidents' ? (

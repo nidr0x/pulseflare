@@ -5,7 +5,7 @@
   "main": "./src/index.ts",
   "scripts": {
     "build": "tsc -p tsconfig.json --pretty false",
-    "test": "vitest run src/config.test.ts",
+    "test": "vitest run",
     "lint": "tsc -p ../../config/tsconfig.json --pretty false"
   },
   "devDependencies": {
