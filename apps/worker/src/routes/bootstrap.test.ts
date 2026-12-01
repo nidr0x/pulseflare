@@ -113,6 +113,37 @@ describe('/api/install/bootstrap', () => {
     expect(database.services).toHaveLength(0)
   })
 
+  it('rejects missing, empty, and different-length bearer tokens', async () => {
+    for (const headers of [
+      undefined,
+      { authorization: 'Bearer ' },
+      { authorization: 'Bearer secret-with-extra-length' },
+      { authorization: 'Basic c2VjcmV0' },
+    ]) {
+      const database = new FakeD1Database()
+      const response = await worker.fetch(
+        new Request('https://example.com/api/install/bootstrap', {
+          method: 'POST',
+          ...(headers ? { headers } : {}),
+        }),
+        {
+          PULSEFLARE_D1: database,
+          PULSEFLARE_BOOTSTRAP_TOKEN: 'secret',
+          STATUS_CONFIG: {
+            site: { name: 'Pulseflare' },
+            services: [],
+            notifications: { providers: [] },
+            maintenances: [],
+          },
+        } as never,
+        {} as ExecutionContext
+      )
+
+      expect(response.status).toBe(401)
+      expect(database.execCalls).toHaveLength(0)
+    }
+  })
+
   it('creates the base schema and seeds services from config on first bootstrap', async () => {
     const database = new FakeD1Database()
 

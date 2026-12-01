@@ -81,4 +81,49 @@ describe('renderDeployWranglerConfig', () => {
       /remoteProbeUrl must be a valid HTTPS URL/
     )
   })
+
+  it('rejects newline injection and safely escapes TOML string values', () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'pulseflare-wrangler-'))
+    const sourcePath = join(tempDir, 'wrangler.toml')
+    const outputPath = join(tempDir, 'wrangler.deploy.toml')
+
+    writeFileSync(
+      sourcePath,
+      [
+        'name = "pulseflare-worker"',
+        'main = "src/index.ts"',
+        '',
+        '[triggers]',
+        'crons = ["* * * * *"]',
+        '',
+        '[[d1_databases]]',
+        'database_name = "pulseflare_d1"',
+        'database_id = "00000000-0000-0000-0000-000000000000"',
+        '',
+      ].join('\n')
+    )
+
+    assert.throws(
+      () =>
+        renderDeployWranglerConfig({
+          sourcePath,
+          outputPath,
+          workerName: 'bad"\n[vars]',
+          databaseName: 'pulseflare-prod',
+          databaseId: '11111111-1111-1111-1111-111111111111',
+        }),
+      /workerName must be a non-empty single-line string/
+    )
+
+    renderDeployWranglerConfig({
+      sourcePath,
+      outputPath,
+      workerName: 'pulseflare-"quoted"',
+      databaseName: 'pulseflare-prod',
+      databaseId: '11111111-1111-1111-1111-111111111111',
+    })
+
+    const rendered = readFileSync(outputPath, 'utf8')
+    assert.match(rendered, /name = "pulseflare-\\"quoted\\""/)
+  })
 })
