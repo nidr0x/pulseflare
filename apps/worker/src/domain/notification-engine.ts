@@ -1,4 +1,13 @@
-import type { StatusConfig, StatusNotificationProvider } from '@pulseflare/schema'
+import type {
+  StatusConfig,
+  StatusDiscordNotificationProvider,
+  StatusNotificationImpact,
+  StatusNotificationProvider,
+  StatusNtfyNotificationProvider,
+  StatusSlackNotificationProvider,
+  StatusTelegramNotificationProvider,
+  StatusWebhookNotificationProvider,
+} from '@pulseflare/schema'
 
 import type { IncidentMutation } from './incident-engine'
 import { emitObservabilityEvent, getObservabilityError, type ObservabilityLogger } from '../observability'
@@ -36,9 +45,21 @@ const NOTIFICATION_CLAIM_MS = 2 * 60_000
 const NOTIFICATION_CONCURRENCY = 4
 const DEFAULT_WEBHOOK_TIMEOUT_MS = 10_000
 
+function matchesMinImpact(
+  provider: StatusNotificationProvider,
+  serviceImpact: StatusNotificationImpact
+): boolean {
+  if (provider.minImpact === 'major') {
+    return serviceImpact === 'major'
+  }
+
+  return true
+}
+
 export function buildNotificationDispatches(
   mutation: IncidentMutation,
-  providers: StatusNotificationProvider[]
+  providers: StatusNotificationProvider[],
+  serviceImpact: StatusNotificationImpact = 'minor'
 ): NotificationDispatch[] {
   if (mutation.action === 'noop') {
     return []
@@ -46,10 +67,12 @@ export function buildNotificationDispatches(
 
   const event = mutation.action === 'open' ? 'incident_opened' : 'incident_resolved'
 
-  return providers.map((provider) => ({
-    providerId: provider.id,
-    event,
-  }))
+  return providers
+    .filter((provider) => matchesMinImpact(provider, serviceImpact))
+    .map((provider) => ({
+      providerId: provider.id,
+      event,
+    }))
 }
 
 type NotificationPayloadContext = {
@@ -86,7 +109,7 @@ function interpolateTemplateValue(value: unknown, context: NotificationPayloadCo
 }
 
 function buildProviderBody(
-  provider: StatusNotificationProvider,
+  provider: StatusWebhookNotificationProvider,
   context: NotificationPayloadContext
 ): Record<string, unknown> {
   if (provider.bodyTemplate) {
@@ -122,6 +145,54 @@ function appendWebhookQueryParams(url: URL, body: Record<string, unknown>): void
   }
 }
 
+export async function dispatchNotification(
+  provider: StatusNotificationProvider,
+  context: NotificationPayloadContext,
+  fetcher: typeof fetch = globalThis.fetch,
+  secrets: Record<string, string> = {}
+): Promise<void> {
+  const payload: NotificationPayload = {
+    event: context.event,
+    incidentId: '',
+    serviceId: context.serviceId,
+    serviceName: context.serviceName,
+    reason: context.reason,
+    occurredAt: context.checkedAt,
+    status: context.status === 'down' ? 'open' : 'resolved',
+  }
+
+  if (provider.type !== 'webhook') {
+    await deliverNotification(provider, payload, fetcher, secrets)
+    return
+  }
+
+  const method = provider.method ?? 'POST'
+  const body = buildProviderBody(provider, context)
+  const headers = new Headers(provider.headers)
+
+  if (method === 'GET') {
+    const url = new URL(provider.url)
+    appendWebhookQueryParams(url, body)
+
+    await fetcher(url.toString(), {
+      method: 'GET',
+      headers,
+      signal: AbortSignal.timeout(DEFAULT_WEBHOOK_TIMEOUT_MS),
+    })
+    return
+  }
+
+  if (!headers.has('content-type')) {
+    headers.set('content-type', 'application/json')
+  }
+
+  await fetcher(provider.url, {
+    method,
+    headers,
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(DEFAULT_WEBHOOK_TIMEOUT_MS),
+  })
+}
 export function prepareNotificationDispatches(
   database: D1Database,
   config: StatusConfig,
@@ -133,7 +204,13 @@ export function prepareNotificationDispatches(
     occurredAt: string
   }
 ): D1PreparedStatement[] {
-  const dispatches = buildNotificationDispatches(input.mutation, config.notifications.providers)
+  const serviceImpact =
+    config.services.find((service) => service.id === input.serviceId)?.impact ?? 'minor'
+  const dispatches = buildNotificationDispatches(
+    input.mutation,
+    config.notifications.providers,
+    serviceImpact
+  )
 
   if (dispatches.length === 0) {
     return []
@@ -257,7 +334,7 @@ function getProvider(providers: StatusNotificationProvider[], providerId: string
   return providers.find((provider) => provider.id === providerId)
 }
 
-function getWebhookBody(provider: StatusNotificationProvider, payload: NotificationPayload): string | undefined {
+function getWebhookBody(provider: StatusWebhookNotificationProvider, payload: NotificationPayload): string | undefined {
   if (provider.method === 'GET') {
     return undefined
   }
@@ -269,21 +346,230 @@ function getWebhookBody(provider: StatusNotificationProvider, payload: Notificat
   return JSON.stringify(buildProviderBody(provider, getNotificationPayloadContext(payload)))
 }
 
+function resolveNotificationSecret(
+  secretName: string,
+  secrets: Record<string, string>
+): string {
+  const secret = secrets[secretName]
+
+  if (!secret) {
+    throw new Error(`Missing notification secret: ${secretName}`)
+  }
+
+  return secret
+}
+
+function formatIncidentTitle(context: NotificationPayloadContext): string {
+  return context.event === 'incident_opened'
+    ? `[DOWN] ${context.serviceName}`
+    : `[RESOLVED] ${context.serviceName}`
+}
+
+function formatIncidentSummary(context: NotificationPayloadContext): string {
+  const detail = context.reason?.trim()
+    ? context.reason.trim()
+    : context.event === 'incident_opened'
+      ? 'Service is unreachable'
+      : 'Service recovered'
+
+  return `${formatIncidentTitle(context)}\n${detail}\nChecked at: ${context.checkedAt}`
+}
+
+async function deliverDiscordNotification(
+  provider: StatusDiscordNotificationProvider,
+  context: NotificationPayloadContext,
+  fetcher: typeof fetch,
+  secrets: Record<string, string>
+): Promise<void> {
+  const webhookUrl = provider.secretName
+    ? resolveNotificationSecret(provider.secretName, secrets)
+    : provider.webhookUrl
+
+  if (!webhookUrl) {
+    throw new Error(`Missing Discord webhook URL for provider ${provider.id}`)
+  }
+
+  const isOpen = context.event === 'incident_opened'
+  const body: Record<string, unknown> = {
+    embeds: [
+      {
+        title: formatIncidentTitle(context),
+        description: context.reason ?? (isOpen ? 'Service is unreachable' : 'Service recovered'),
+        color: isOpen ? 0xdc2626 : 0x16a34a,
+        timestamp: context.checkedAt,
+        fields: [
+          { name: 'Service', value: context.serviceName, inline: true },
+          { name: 'Status', value: isOpen ? 'Down' : 'Operational', inline: true },
+        ],
+      },
+    ],
+  }
+
+  if (provider.username) {
+    body.username = provider.username
+  }
+
+  if (provider.avatarUrl) {
+    body.avatar_url = provider.avatarUrl
+  }
+
+  const response = await fetcher(webhookUrl, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(DEFAULT_WEBHOOK_TIMEOUT_MS),
+  })
+
+  if (!response.ok) {
+    throw new Error(`Discord webhook returned HTTP ${response.status}`)
+  }
+}
+
+async function deliverSlackNotification(
+  provider: StatusSlackNotificationProvider,
+  context: NotificationPayloadContext,
+  fetcher: typeof fetch,
+  secrets: Record<string, string>
+): Promise<void> {
+  const webhookUrl = provider.secretName
+    ? resolveNotificationSecret(provider.secretName, secrets)
+    : provider.webhookUrl
+
+  if (!webhookUrl) {
+    throw new Error(`Missing Slack webhook URL for provider ${provider.id}`)
+  }
+
+  const isOpen = context.event === 'incident_opened'
+  const body: Record<string, unknown> = {
+    text: formatIncidentTitle(context),
+    attachments: [
+      {
+        color: isOpen ? '#dc2626' : '#16a34a',
+        title: formatIncidentTitle(context),
+        text: context.reason ?? (isOpen ? 'Service is unreachable' : 'Service recovered'),
+        footer: `Pulseflare • ${context.serviceId}`,
+        ts: Math.floor(Date.parse(context.checkedAt) / 1000),
+      },
+    ],
+  }
+
+  if (provider.channel) {
+    body.channel = provider.channel
+  }
+
+  if (provider.username) {
+    body.username = provider.username
+  }
+
+  const response = await fetcher(webhookUrl, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(DEFAULT_WEBHOOK_TIMEOUT_MS),
+  })
+
+  if (!response.ok) {
+    throw new Error(`Slack webhook returned HTTP ${response.status}`)
+  }
+}
+
+async function deliverTelegramNotification(
+  provider: StatusTelegramNotificationProvider,
+  context: NotificationPayloadContext,
+  fetcher: typeof fetch,
+  secrets: Record<string, string>
+): Promise<void> {
+  const botToken = provider.secretName
+    ? resolveNotificationSecret(provider.secretName, secrets)
+    : provider.botToken
+
+  if (!botToken) {
+    throw new Error(`Missing Telegram bot token for provider ${provider.id}`)
+  }
+
+  const response = await fetcher(`https://api.telegram.org/bot${encodeURIComponent(botToken)}/sendMessage`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      chat_id: provider.chatId,
+      text: formatIncidentSummary(context),
+      ...(provider.disableNotification !== undefined
+        ? { disable_notification: provider.disableNotification }
+        : {}),
+    }),
+    signal: AbortSignal.timeout(DEFAULT_WEBHOOK_TIMEOUT_MS),
+  })
+
+  if (!response.ok) {
+    throw new Error(`Telegram API returned HTTP ${response.status}`)
+  }
+}
+
+async function deliverNtfyNotification(
+  provider: StatusNtfyNotificationProvider,
+  context: NotificationPayloadContext,
+  fetcher: typeof fetch,
+  secrets: Record<string, string>
+): Promise<void> {
+  const baseUrl = (provider.serverUrl ?? 'https://ntfy.sh').replace(/\/+$/, '')
+  const url = `${baseUrl}/${encodeURIComponent(provider.topic)}`
+  const isOpen = context.event === 'incident_opened'
+  const headers = new Headers({
+    'content-type': 'text/plain; charset=utf-8',
+    title: formatIncidentTitle(context),
+    priority: provider.priority ?? (isOpen ? 'high' : 'default'),
+    tags: (provider.tags ?? [isOpen ? 'rotating_light' : 'white_check_mark']).join(','),
+  })
+
+  if (provider.secretName) {
+    const token = resolveNotificationSecret(provider.secretName, secrets)
+    headers.set('authorization', `Bearer ${token}`)
+  }
+
+  const body = context.reason ?? (isOpen ? 'Service is unreachable' : 'Service recovered')
+  const response = await fetcher(url, {
+    method: 'POST',
+    headers,
+    body,
+    signal: AbortSignal.timeout(DEFAULT_WEBHOOK_TIMEOUT_MS),
+  })
+
+  if (!response.ok) {
+    throw new Error(`ntfy returned HTTP ${response.status}`)
+  }
+}
+
 async function deliverNotification(
   provider: StatusNotificationProvider,
   payload: NotificationPayload,
   fetcher: typeof fetch,
   secrets: Record<string, string>
 ): Promise<void> {
+  if (provider.type === 'discord') {
+    await deliverDiscordNotification(provider, getNotificationPayloadContext(payload), fetcher, secrets)
+    return
+  }
+
+  if (provider.type === 'slack') {
+    await deliverSlackNotification(provider, getNotificationPayloadContext(payload), fetcher, secrets)
+    return
+  }
+
+  if (provider.type === 'telegram') {
+    await deliverTelegramNotification(provider, getNotificationPayloadContext(payload), fetcher, secrets)
+    return
+  }
+
+  if (provider.type === 'ntfy') {
+    await deliverNtfyNotification(provider, getNotificationPayloadContext(payload), fetcher, secrets)
+    return
+  }
+
   const method = provider.method ?? 'POST'
   const headers = new Headers(provider.headers)
 
   if (provider.secretName) {
-    const secret = secrets[provider.secretName]
-
-    if (!secret) {
-      throw new Error(`Missing notification secret: ${provider.secretName}`)
-    }
+    const secret = resolveNotificationSecret(provider.secretName, secrets)
 
     headers.set(
       provider.secretHeader ?? 'authorization',

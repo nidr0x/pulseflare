@@ -60,8 +60,14 @@ export type StatusService = {
   checks: StatusCheck[]
 }
 
-export type StatusNotificationProvider = {
+export type StatusNotificationImpact = 'minor' | 'major'
+
+export type StatusNotificationProviderBase = {
   id: string
+  minImpact?: StatusNotificationImpact
+}
+
+export type StatusWebhookNotificationProvider = StatusNotificationProviderBase & {
   type: 'webhook'
   url: string
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH'
@@ -71,6 +77,48 @@ export type StatusNotificationProvider = {
   secretPrefix?: string
   bodyTemplate?: Record<string, unknown>
 }
+
+export type StatusDiscordNotificationProvider = StatusNotificationProviderBase & {
+  type: 'discord'
+  webhookUrl?: string
+  secretName?: string
+  username?: string
+  avatarUrl?: string
+}
+
+export type StatusSlackNotificationProvider = StatusNotificationProviderBase & {
+  type: 'slack'
+  webhookUrl?: string
+  secretName?: string
+  channel?: string
+  username?: string
+}
+
+export type StatusTelegramNotificationProvider = StatusNotificationProviderBase & {
+  type: 'telegram'
+  chatId: string
+  botToken?: string
+  secretName?: string
+  disableNotification?: boolean
+}
+
+export type StatusNtfyPriority = 'min' | 'low' | 'default' | 'high' | 'urgent'
+
+export type StatusNtfyNotificationProvider = StatusNotificationProviderBase & {
+  type: 'ntfy'
+  topic: string
+  serverUrl?: string
+  secretName?: string
+  priority?: StatusNtfyPriority
+  tags?: string[]
+}
+
+export type StatusNotificationProvider =
+  | StatusWebhookNotificationProvider
+  | StatusDiscordNotificationProvider
+  | StatusSlackNotificationProvider
+  | StatusTelegramNotificationProvider
+  | StatusNtfyNotificationProvider
 
 export type StatusNotifications = {
   gracePeriodMinutes?: number
@@ -299,40 +347,133 @@ function assertStatusNavigation(value: unknown, index: number): asserts value is
   assertNonEmptyString(value.href, `site navigation ${index} href`)
 }
 
+const VALID_NTFY_PRIORITIES = new Set<StatusNtfyPriority>(['min', 'low', 'default', 'high', 'urgent'])
+
 function assertStatusProvider(value: unknown, index: number): asserts value is StatusNotificationProvider {
   assertRecord(value, `notification provider ${index}`)
   assertNonEmptyString(value.id, `notification provider ${index} id`)
-  assertHttpUrl(value.url, `notification provider ${index} url`)
 
-  if (value.type !== 'webhook') {
-    throw new Error(`Invalid notification provider ${index} type`)
-  }
-
-  if (value.method !== undefined) {
-    if (value.method !== 'GET' && value.method !== 'POST' && value.method !== 'PUT' && value.method !== 'PATCH') {
-      throw new Error(`Invalid notification provider ${index} method`)
-    }
-  }
-
-  if (value.headers !== undefined) {
-    assertStringRecord(value.headers, `notification provider ${index} headers`)
+  if (value.minImpact !== undefined && value.minImpact !== 'minor' && value.minImpact !== 'major') {
+    throw new Error(`Invalid notification provider ${index} minImpact`)
   }
 
   if (value.secretName !== undefined) {
     assertNonEmptyString(value.secretName, `notification provider ${index} secretName`)
   }
 
-  if (value.secretHeader !== undefined) {
-    assertNonEmptyString(value.secretHeader, `notification provider ${index} secretHeader`)
+  if (value.type === 'webhook') {
+    assertHttpUrl(value.url, `notification provider ${index} url`)
+
+    if (value.method !== undefined) {
+      if (value.method !== 'GET' && value.method !== 'POST' && value.method !== 'PUT' && value.method !== 'PATCH') {
+        throw new Error(`Invalid notification provider ${index} method`)
+      }
+    }
+
+    if (value.headers !== undefined) {
+      assertStringRecord(value.headers, `notification provider ${index} headers`)
+    }
+
+    if (value.secretHeader !== undefined) {
+      assertNonEmptyString(value.secretHeader, `notification provider ${index} secretHeader`)
+    }
+
+    if (value.secretPrefix !== undefined && typeof value.secretPrefix !== 'string') {
+      throw new Error(`Invalid notification provider ${index} secretPrefix`)
+    }
+
+    if (value.bodyTemplate !== undefined) {
+      assertPlainObject(value.bodyTemplate, `notification provider ${index} bodyTemplate`)
+    }
+
+    return
   }
 
-  if (value.secretPrefix !== undefined && typeof value.secretPrefix !== 'string') {
-    throw new Error(`Invalid notification provider ${index} secretPrefix`)
+  if (value.type === 'discord') {
+    if (value.webhookUrl === undefined && value.secretName === undefined) {
+      throw new Error(`Invalid notification provider ${index}: discord requires webhookUrl or secretName`)
+    }
+
+    if (value.webhookUrl !== undefined) {
+      assertHttpUrl(value.webhookUrl, `notification provider ${index} webhookUrl`)
+    }
+
+    if (value.username !== undefined) {
+      assertNonEmptyString(value.username, `notification provider ${index} username`)
+    }
+
+    if (value.avatarUrl !== undefined) {
+      assertHttpUrl(value.avatarUrl, `notification provider ${index} avatarUrl`)
+    }
+
+    return
   }
 
-  if (value.bodyTemplate !== undefined) {
-    assertPlainObject(value.bodyTemplate, `notification provider ${index} bodyTemplate`)
+  if (value.type === 'slack') {
+    if (value.webhookUrl === undefined && value.secretName === undefined) {
+      throw new Error(`Invalid notification provider ${index}: slack requires webhookUrl or secretName`)
+    }
+
+    if (value.webhookUrl !== undefined) {
+      assertHttpUrl(value.webhookUrl, `notification provider ${index} webhookUrl`)
+    }
+
+    if (value.channel !== undefined) {
+      assertNonEmptyString(value.channel, `notification provider ${index} channel`)
+    }
+
+    if (value.username !== undefined) {
+      assertNonEmptyString(value.username, `notification provider ${index} username`)
+    }
+
+    return
   }
+
+  if (value.type === 'telegram') {
+    assertNonEmptyString(value.chatId, `notification provider ${index} chatId`)
+
+    if (value.botToken === undefined && value.secretName === undefined) {
+      throw new Error(`Invalid notification provider ${index}: telegram requires botToken or secretName`)
+    }
+
+    if (value.botToken !== undefined) {
+      assertNonEmptyString(value.botToken, `notification provider ${index} botToken`)
+    }
+
+    if (value.disableNotification !== undefined && typeof value.disableNotification !== 'boolean') {
+      throw new Error(`Invalid notification provider ${index} disableNotification`)
+    }
+
+    return
+  }
+
+  if (value.type === 'ntfy') {
+    assertNonEmptyString(value.topic, `notification provider ${index} topic`)
+
+    if (value.serverUrl !== undefined) {
+      assertHttpUrl(value.serverUrl, `notification provider ${index} serverUrl`)
+    }
+
+    if (value.priority !== undefined) {
+      if (typeof value.priority !== 'string' || !VALID_NTFY_PRIORITIES.has(value.priority as StatusNtfyPriority)) {
+        throw new Error(`Invalid notification provider ${index} priority`)
+      }
+    }
+
+    if (value.tags !== undefined) {
+      if (!Array.isArray(value.tags)) {
+        throw new Error(`Invalid notification provider ${index} tags`)
+      }
+
+      for (const [tagIndex, tag] of value.tags.entries()) {
+        assertNonEmptyString(tag, `notification provider ${index} tag ${tagIndex}`)
+      }
+    }
+
+    return
+  }
+
+  throw new Error(`Invalid notification provider ${index} type`)
 }
 
 function assertStatusMaintenance(value: unknown, index: number, serviceIds: Set<string>): asserts value is StatusMaintenance {

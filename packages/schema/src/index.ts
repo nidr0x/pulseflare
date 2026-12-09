@@ -1,18 +1,26 @@
 export type {
   StatusCheck,
   StatusConfig,
+  StatusDiscordNotificationProvider,
   StatusHttpCheck,
   StatusHttpExpect,
   StatusMaintenance,
+  StatusNotificationImpact,
   StatusNotificationProvider,
+  StatusNotificationProviderBase,
   StatusNotifications,
+  StatusNtfyNotificationProvider,
+  StatusNtfyPriority,
   StatusProbe,
   StatusProbeKind,
   StatusService,
   StatusSite,
   StatusSiteBrand,
   StatusSiteNavigationItem,
+  StatusSlackNotificationProvider,
   StatusTcpCheck,
+  StatusTelegramNotificationProvider,
+  StatusWebhookNotificationProvider,
 } from './config.ts'
 
 export { defineStatusConfig, parseStatusConfig } from './config.ts'

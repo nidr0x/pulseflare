@@ -1,7 +1,12 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { StatusConfig } from '@pulseflare/schema'
 
-import { dispatchPendingNotifications, enqueueNotificationDispatches } from './notification-engine'
+import {
+  buildNotificationDispatches,
+  dispatchNotification,
+  dispatchPendingNotifications,
+  enqueueNotificationDispatches,
+} from './notification-engine'
 
 function createFakeDatabase(
   rows: Array<Record<string, unknown>>,
@@ -312,5 +317,94 @@ describe('notification engine', () => {
     await dispatchPendingNotifications(database, config, fetcher, new Date('2026-04-25T08:05:00.000Z'))
 
     expect(fetcher).not.toHaveBeenCalled()
+  })
+
+  it('filters dispatches by provider minImpact', () => {
+    const providers = [
+      { id: 'all', type: 'ntfy' as const, topic: 'all' },
+      { id: 'major-only', type: 'ntfy' as const, topic: 'major', minImpact: 'major' as const },
+    ]
+    const mutation = { action: 'open' as const, status: 'open' as const, latestReason: 'HTTP 500' }
+
+    expect(buildNotificationDispatches(mutation, providers, 'minor')).toEqual([
+      { providerId: 'all', event: 'incident_opened' },
+    ])
+    expect(buildNotificationDispatches(mutation, providers, 'major')).toEqual([
+      { providerId: 'all', event: 'incident_opened' },
+      { providerId: 'major-only', event: 'incident_opened' },
+    ])
+  })
+
+  it('delivers native discord, slack, telegram, and ntfy notifications', async () => {
+    const fetcher = vi.fn(
+      async (_input: RequestInfo | URL, _init?: RequestInit) => new Response(null, { status: 200 })
+    )
+    const context = {
+      event: 'incident_opened' as const,
+      serviceId: 'api',
+      serviceName: 'Core API',
+      status: 'down' as const,
+      reason: 'HTTP 503',
+      checkedAt: '2026-04-25T08:00:00.000Z',
+    }
+
+    await dispatchNotification(
+      { id: 'discord-ops', type: 'discord', secretName: 'DISCORD_URL', username: 'Pulseflare' },
+      context,
+      fetcher,
+      { DISCORD_URL: 'https://discord.com/api/webhooks/1/abc' }
+    )
+    const [discordUrl, discordInit] = fetcher.mock.calls[0] ?? []
+    expect(discordUrl).toBe('https://discord.com/api/webhooks/1/abc')
+    expect(JSON.parse(String(discordInit?.body))).toMatchObject({
+      username: 'Pulseflare',
+      embeds: [{ title: '[DOWN] Core API', description: 'HTTP 503', color: 0xdc2626 }],
+    })
+
+    await dispatchNotification(
+      {
+        id: 'slack-ops',
+        type: 'slack',
+        webhookUrl: 'https://hooks.slack.com/services/T/B/X',
+        channel: '#ops',
+      },
+      { ...context, event: 'incident_resolved', status: 'up', reason: 'HTTP 200' },
+      fetcher
+    )
+    const [slackUrl, slackInit] = fetcher.mock.calls[1] ?? []
+    expect(slackUrl).toBe('https://hooks.slack.com/services/T/B/X')
+    expect(JSON.parse(String(slackInit?.body))).toMatchObject({
+      channel: '#ops',
+      text: '[RESOLVED] Core API',
+      attachments: [{ color: '#16a34a', title: '[RESOLVED] Core API' }],
+    })
+
+    await dispatchNotification(
+      { id: 'tg-ops', type: 'telegram', chatId: '-1001', secretName: 'TG_TOKEN', disableNotification: true },
+      context,
+      fetcher,
+      { TG_TOKEN: '12345:secret' }
+    )
+    const [tgUrl, tgInit] = fetcher.mock.calls[2] ?? []
+    expect(tgUrl).toBe('https://api.telegram.org/bot12345%3Asecret/sendMessage')
+    expect(JSON.parse(String(tgInit?.body))).toMatchObject({
+      chat_id: '-1001',
+      disable_notification: true,
+    })
+
+    await dispatchNotification(
+      { id: 'ntfy-ops', type: 'ntfy', topic: 'homelab', secretName: 'NTFY_TOKEN' },
+      context,
+      fetcher,
+      { NTFY_TOKEN: 'tk_test' }
+    )
+    const [ntfyUrl, ntfyInit] = fetcher.mock.calls[3] ?? []
+    const ntfyHeaders = new Headers(ntfyInit?.headers)
+    expect(ntfyUrl).toBe('https://ntfy.sh/homelab')
+    expect(ntfyHeaders.get('title')).toBe('[DOWN] Core API')
+    expect(ntfyHeaders.get('priority')).toBe('high')
+    expect(ntfyHeaders.get('tags')).toBe('rotating_light')
+    expect(ntfyHeaders.get('authorization')).toBe('Bearer tk_test')
+    expect(ntfyInit?.body).toBe('HTTP 503')
   })
 })

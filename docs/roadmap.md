@@ -11,10 +11,10 @@ Pulseflare stays small: config in code, status data in D1, and deployment throug
 - Protect bootstrap with a POST request and an Authorization header.
 - Add scheduler run leases and a health endpoint.
 - Add remote region and proxy probe execution.
+- Add native notification provider integrations (Discord, Slack, Telegram, ntfy) with minimum impact filtering.
 
 ## Near term
 
-- Add provider integrations beyond generic webhooks.
 - Improve first-deployment errors and migration diagnostics.
 
 ## Later
