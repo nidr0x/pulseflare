@@ -386,4 +386,101 @@ describe('status config', () => {
       ).toThrow(/invalid service api check 0 probe target/i)
     }
   })
+
+  it('accepts native discord, slack, telegram, and ntfy providers with minImpact', () => {
+    const parsed = parseStatusConfig({
+      site: { name: 'Acme Status' },
+      services: [{ id: 'api', name: 'API', checks: [{ type: 'http', url: 'https://a.dev' }] }],
+      notifications: {
+        providers: [
+          {
+            id: 'discord-ops',
+            type: 'discord',
+            secretName: 'DISCORD_WEBHOOK_URL',
+            username: 'Pulseflare',
+            minImpact: 'minor',
+          },
+          {
+            id: 'slack-ops',
+            type: 'slack',
+            webhookUrl: 'https://hooks.slack.com/services/T00/B00/XXX',
+            channel: '#alerts',
+          },
+          {
+            id: 'tg-ops',
+            type: 'telegram',
+            chatId: '-1001234567890',
+            secretName: 'TELEGRAM_BOT_TOKEN',
+            minImpact: 'major',
+          },
+          {
+            id: 'ntfy-ops',
+            type: 'ntfy',
+            topic: 'homelab-alerts',
+            serverUrl: 'https://ntfy.example.com',
+            priority: 'urgent',
+            tags: ['warning'],
+          },
+        ],
+      },
+      maintenances: [],
+    })
+
+    expect(parsed.notifications.providers).toHaveLength(4)
+  })
+
+  it('rejects invalid native notification providers', () => {
+    const base = {
+      site: { name: 'Acme Status' },
+      services: [{ id: 'api', name: 'API', checks: [{ type: 'http', url: 'https://a.dev' }] }],
+      maintenances: [],
+    }
+
+    expect(() =>
+      parseStatusConfig({
+        ...base,
+        notifications: {
+          providers: [{ id: 'd1', type: 'discord' }],
+        },
+      })
+    ).toThrow(/discord requires webhookUrl or secretName/i)
+
+    expect(() =>
+      parseStatusConfig({
+        ...base,
+        notifications: {
+          providers: [{ id: 's1', type: 'slack' }],
+        },
+      })
+    ).toThrow(/slack requires webhookUrl or secretName/i)
+
+    expect(() =>
+      parseStatusConfig({
+        ...base,
+        notifications: {
+          providers: [{ id: 't1', type: 'telegram', chatId: '123' }],
+        },
+      })
+    ).toThrow(/telegram requires botToken or secretName/i)
+
+    expect(() =>
+      parseStatusConfig({
+        ...base,
+        notifications: {
+          providers: [{ id: 'n1', type: 'ntfy', topic: 'alerts', priority: 'invalid' }],
+        },
+      })
+    ).toThrow(/invalid notification provider 0 priority/i)
+
+    expect(() =>
+      parseStatusConfig({
+        ...base,
+        notifications: {
+          providers: [
+            { id: 'w1', type: 'webhook', url: 'https://hooks.example.com', minImpact: 'critical' },
+          ],
+        },
+      })
+    ).toThrow(/invalid notification provider 0 minImpact/i)
+  })
 })
