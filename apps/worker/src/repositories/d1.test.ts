@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   getLatestCompletedSchedulerRun,
+  getNotificationOutboxHealth,
   getPublicServiceHistory,
   listPublicServiceStatuses,
   readMaterializedSnapshotServices,
@@ -39,6 +40,33 @@ describe('getLatestCompletedSchedulerRun', () => {
     })
     expect(query).toContain("WHERE status IN ('succeeded', 'failed')")
     expect(query).toContain('ORDER BY finished_at DESC')
+  })
+})
+
+describe('getNotificationOutboxHealth', () => {
+  it('aggregates pending, retrying, and failed notification counts', async () => {
+    const database = {
+      prepare(query: string) {
+        expect(query).toContain('FROM notification_outbox')
+        return {
+          async all() {
+            return {
+              results: [
+                { status: 'pending', count: 2 },
+                { status: 'retrying', count: 1 },
+                { status: 'failed', count: 3 },
+              ],
+            }
+          },
+        }
+      },
+    } as unknown as D1Database
+
+    await expect(getNotificationOutboxHealth(database)).resolves.toEqual({
+      pending: 2,
+      retrying: 1,
+      failed: 3,
+    })
   })
 })
 

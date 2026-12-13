@@ -297,6 +297,78 @@ describe('notification engine', () => {
     })
   })
 
+  it('schedules a retry using Retry-After seconds and HTTP-date headers', async () => {
+    const { database: dbSeconds, runs: runsSeconds } = createFakeDatabase([
+      {
+        id: 'outbox-429-sec',
+        provider_id: 'ops',
+        event: 'incident_opened',
+        incident_id: 'incident-1',
+        service_id: 'api',
+        payload_json: JSON.stringify({ event: 'incident_opened', incidentId: 'incident-1' }),
+        attempts: 0,
+      },
+    ])
+    const fetcherSeconds = vi.fn(
+      async () => new Response(null, { status: 429, headers: { 'retry-after': '180' } })
+    )
+
+    await dispatchPendingNotifications(
+      dbSeconds,
+      config,
+      fetcherSeconds,
+      new Date('2026-04-25T08:05:00.000Z'),
+      {},
+      { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
+    )
+
+    expect(runsSeconds.at(-1)).toEqual([
+      'retrying',
+      1,
+      '2026-04-25T08:08:00.000Z',
+      'Webhook returned HTTP 429',
+      'outbox-429-sec',
+      expect.any(String),
+    ])
+
+    const { database: dbDate, runs: runsDate } = createFakeDatabase([
+      {
+        id: 'outbox-429-date',
+        provider_id: 'ops',
+        event: 'incident_opened',
+        incident_id: 'incident-1',
+        service_id: 'api',
+        payload_json: JSON.stringify({ event: 'incident_opened', incidentId: 'incident-1' }),
+        attempts: 0,
+      },
+    ])
+    const fetcherDate = vi.fn(
+      async () =>
+        new Response(null, {
+          status: 429,
+          headers: { 'retry-after': 'Sat, 25 Apr 2026 08:15:00 GMT' },
+        })
+    )
+
+    await dispatchPendingNotifications(
+      dbDate,
+      config,
+      fetcherDate,
+      new Date('2026-04-25T08:05:00.000Z'),
+      {},
+      { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
+    )
+
+    expect(runsDate.at(-1)).toEqual([
+      'retrying',
+      1,
+      '2026-04-25T08:15:00.000Z',
+      'Webhook returned HTTP 429',
+      'outbox-429-date',
+      expect.any(String),
+    ])
+  })
+
   it('does not deliver an outbox row already claimed by another dispatcher', async () => {
     const { database } = createFakeDatabase(
       [

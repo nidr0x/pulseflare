@@ -108,12 +108,7 @@ The runtime path is:
 
 ## Persistence model
 
-The D1 schema starts with [`apps/worker/migrations/0001_initial.sql`](../apps/worker/migrations/0001_initial.sql), which defines:
-
-- `services`
-- `service_status`
-- `incidents`
-- `latency_points`
+The D1 schema starts with [`apps/worker/migrations/0001_initial.sql`](../apps/worker/migrations/0001_initial.sql), which defines `services`, `service_status`, and `incidents` (an initial `latency_points` table was later removed in `0008_drop_latency_points.sql`).
 
 Later migrations add:
 
