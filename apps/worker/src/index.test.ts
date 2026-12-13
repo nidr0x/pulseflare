@@ -453,9 +453,33 @@ describe('worker routing', () => {
         'https://example.com/api/public/services',
         'https://example.com/api/public/incidents',
         'https://example.com/api/public/maintenance',
+        'https://example.com/api/public/feed.xml',
       ])
     )
     await expect(cache.match(new Request('https://example.com/api/public/summary'))).resolves.toBeUndefined()
+  })
+
+  it('supports HEAD and edge caching on feed.xml and badge routes', async () => {
+    const cache = createMemoryCache()
+    vi.stubGlobal('caches', { default: cache })
+
+    const feedHead = await worker.fetch(
+      new Request('https://example.com/api/public/feed.xml', { method: 'HEAD' }),
+      BOOTSTRAP_ENV as never,
+      {} as ExecutionContext
+    )
+    expect(feedHead.status).toBe(200)
+    expect(feedHead.headers.get('content-type')).toContain('application/atom+xml')
+    await expect(feedHead.text()).resolves.toBe('')
+
+    const badgeGet = await worker.fetch(
+      new Request('https://example.com/api/public/badge/api.svg'),
+      BOOTSTRAP_ENV as never,
+      {} as ExecutionContext
+    )
+    expect(badgeGet.status).toBe(200)
+    expect(badgeGet.headers.get('content-type')).toContain('image/svg+xml')
+    await expect(cache.match(new Request('https://example.com/api/public/badge/api.svg'))).resolves.toBeDefined()
   })
 
   it('keeps cached public responses when bootstrap is rejected', async () => {

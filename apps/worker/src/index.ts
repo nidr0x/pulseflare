@@ -10,6 +10,8 @@ import {
   storeInEdgeCache,
 } from './edge-cache'
 import {
+  handlePublicBadge,
+  handlePublicFeed,
   handlePublicIncidents,
   handlePublicMaintenance,
   handlePublicServices,
@@ -29,8 +31,27 @@ const PUBLIC_ROUTES = new Map<string, PublicRoute>([
   ['/api/public/services', { handler: handlePublicServices, cache: true }],
   ['/api/public/incidents', { handler: handlePublicIncidents, cache: true }],
   ['/api/public/maintenance', { handler: handlePublicMaintenance, cache: true }],
+  ['/api/public/feed.xml', { handler: handlePublicFeed, cache: true }],
   ['/api/health', { handler: handleHealth, cache: false }],
 ])
+
+function resolvePublicRoute(pathname: string): PublicRoute | undefined {
+  const staticRoute = PUBLIC_ROUTES.get(pathname)
+  if (staticRoute) {
+    return staticRoute
+  }
+
+  const badgeMatch = pathname.match(/^\/api\/public\/badge\/([^/]+)\.svg$/)
+  if (badgeMatch?.[1]) {
+    const serviceId = decodeURIComponent(badgeMatch[1])
+    return {
+      handler: (env) => handlePublicBadge(env, serviceId),
+      cache: true,
+    }
+  }
+
+  return undefined
+}
 
 function methodNotAllowed(allow: string): Response {
   return Response.json(
@@ -71,7 +92,7 @@ async function handleApiRequest(
     return bootstrapResponse
   }
 
-  const route = PUBLIC_ROUTES.get(pathname)
+  const route = resolvePublicRoute(pathname)
 
   if (!route) {
     return Response.json({ error: 'Not Found' }, { status: 404 })

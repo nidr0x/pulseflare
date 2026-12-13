@@ -246,11 +246,20 @@ export default function App() {
           >
             Incidents
           </a>
-          {configuredLinks.map((item) => (
-            <a className="nav-link" href={item.href} key={`${item.label}-${item.href}`}>
-              {item.label}
-            </a>
-          ))}
+          {configuredLinks.map((item) => {
+            const external = /^https?:/i.test(item.href.trim())
+            return (
+              <a
+                className="nav-link"
+                href={item.href}
+                key={`${item.label}-${item.href}`}
+                rel={external ? 'noopener noreferrer' : undefined}
+                target={external ? '_blank' : undefined}
+              >
+                {item.label}
+              </a>
+            )
+          })}
         </nav>
       </header>
 

@@ -531,4 +531,82 @@ describe('notification engine', () => {
 
     expect(errorCancel).toHaveBeenCalledTimes(1)
   })
+
+  it('includes impact, siteUrl, and durationMs on resolved dispatches and template tokens', async () => {
+    const richConfig = {
+      site: { name: 'Pulseflare', url: 'https://status.example.com' },
+      services: [
+        {
+          id: 'api',
+          name: 'API',
+          impact: 'major' as const,
+          checks: [{ type: 'http' as const, url: 'https://api.example.com' }],
+        },
+      ],
+      notifications: {
+        providers: [
+          {
+            id: 'ops',
+            type: 'webhook' as const,
+            url: 'https://hooks.example.com/status',
+            bodyTemplate: {
+              impact: '$IMPACT',
+              siteUrl: '$SITE_URL',
+              durationMs: '$DURATION_MS',
+            },
+          },
+        ],
+      },
+      maintenances: [],
+    } satisfies StatusConfig
+
+    const { database: openDb, outbox } = createFakeDatabase([])
+    await enqueueNotificationDispatches(openDb, richConfig, {
+      mutation: { action: 'open', status: 'open', latestReason: 'HTTP 503' },
+      incidentId: 'incident-1',
+      serviceId: 'api',
+      serviceName: 'API',
+      occurredAt: '2026-04-25T08:00:00.000Z',
+    })
+
+    await enqueueNotificationDispatches(openDb, richConfig, {
+      mutation: { action: 'resolve', status: 'resolved', latestReason: 'HTTP 200' },
+      incidentId: 'incident-1',
+      serviceId: 'api',
+      serviceName: 'API',
+      occurredAt: '2026-04-25T08:07:30.000Z',
+      openedAt: '2026-04-25T08:00:00.000Z',
+    })
+
+    const resolvedPayload = JSON.parse(String(outbox[1]?.[5])) as Record<string, unknown>
+    expect(resolvedPayload).toMatchObject({
+      impact: 'major',
+      siteUrl: 'https://status.example.com',
+      durationMs: 450_000,
+    })
+
+    const { database: dispatchDb } = createFakeDatabase([
+      {
+        id: 'outbox-2',
+        provider_id: 'ops',
+        event: 'incident_resolved',
+        incident_id: 'incident-1',
+        service_id: 'api',
+        payload_json: JSON.stringify(resolvedPayload),
+        attempts: 0,
+      },
+    ])
+    const fetcher = vi.fn(
+      async (_input: RequestInfo | URL, _init?: RequestInit) => new Response(null, { status: 204 })
+    )
+
+    await dispatchPendingNotifications(dispatchDb, richConfig, fetcher, new Date('2026-04-25T08:08:00.000Z'))
+
+    const [, init] = fetcher.mock.calls[0] ?? []
+    expect(JSON.parse(String(init?.body))).toEqual({
+      impact: 'major',
+      siteUrl: 'https://status.example.com',
+      durationMs: '450000',
+    })
+  })
 })

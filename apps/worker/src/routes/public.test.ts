@@ -829,3 +829,173 @@ describe('config resolution', () => {
     )
   })
 })
+
+describe('latency degraded threshold, Atom feed, and SVG badges', () => {
+  it('marks a service and snapshot summary as degraded when latency meets degradedThresholdMs', async () => {
+    vi.setSystemTime(new Date('2026-04-25T08:02:00.000Z'))
+
+    const database = {
+      prepare(query: string) {
+        if (query.includes('FROM snapshot_state')) {
+          return { async first() { return null } }
+        }
+        if (query.includes('FROM daily_check_rollups')) {
+          return {
+            bind() {
+              return {
+                async all() {
+                  return {
+                    results: [
+                      {
+                        service_id: 'api',
+                        day: '2026-04-25',
+                        up_count: 5,
+                        down_count: 0,
+                        location_label: 'default',
+                        last_latency_ms: 850,
+                      },
+                    ],
+                  }
+                },
+              }
+            },
+          }
+        }
+        if (query.includes('FROM incidents')) {
+          return { async all() { return { results: [] } } }
+        }
+        return {
+          async all() {
+            return {
+              results: [
+                {
+                  id: 'api',
+                  name: 'API',
+                  service_group: null,
+                  current_status: 'up',
+                  checked_at: '2026-04-25T08:01:00.000Z',
+                },
+              ],
+            }
+          },
+        }
+      },
+    }
+
+    const response = await worker.fetch(
+      new Request('https://example.com/api/public/snapshot'),
+      {
+        STATUS_CONFIG: {
+          site: { name: 'Pulseflare' },
+          services: [
+            {
+              id: 'api',
+              name: 'API',
+              degradedThresholdMs: 500,
+              checks: [{ type: 'http', url: 'https://api.example.com' }],
+            },
+          ],
+          notifications: { providers: [] },
+          maintenances: [],
+        },
+        PULSEFLARE_D1: database,
+      } as never,
+      {} as ExecutionContext
+    )
+
+    const payload = (await response.json()) as {
+      summary: { status: string }
+      services: Array<{ id: string; status: string }>
+    }
+
+    expect(response.status).toBe(200)
+    expect(payload.summary.status).toBe('degraded')
+    expect(payload.services[0]?.status).toBe('degraded')
+  })
+
+  it('serves an Atom feed of incidents and maintenance with XML escaping', async () => {
+    vi.setSystemTime(new Date('2026-04-25T08:05:00.000Z'))
+
+    const database = {
+      prepare() {
+        return {
+          async all() {
+            return {
+              results: [
+                {
+                  id: 'inc-1',
+                  service_id: 'api',
+                  service_name: 'Core & Edge <API>',
+                  status: 'open',
+                  impact: 'major',
+                  opened_at: '2026-04-25T08:00:00.000Z',
+                  resolved_at: null,
+                },
+              ],
+            }
+          },
+        }
+      },
+    }
+
+    const response = await worker.fetch(
+      new Request('https://example.com/api/public/feed.xml'),
+      {
+        STATUS_CONFIG: {
+          site: { name: 'Acme & Co', url: 'https://status.example.com' },
+          services: [{ id: 'api', name: 'Core & Edge <API>', checks: [{ type: 'http', url: 'https://api.example.com' }] }],
+          notifications: { providers: [] },
+          maintenances: [
+            {
+              id: 'm-1',
+              title: 'DB upgrade',
+              body: 'Scheduled upgrade.',
+              start: '2026-04-26T00:00:00.000Z',
+              services: ['api'],
+            },
+          ],
+        },
+        PULSEFLARE_D1: database,
+      } as never,
+      {} as ExecutionContext
+    )
+
+    const xml = await response.text()
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-type')).toContain('application/atom+xml')
+    expect(xml).toContain('<feed xmlns="http://www.w3.org/2005/Atom">')
+    expect(xml).toContain('<title>Acme &amp; Co Status</title>')
+    expect(xml).toContain('Core &amp; Edge &lt;API&gt;')
+    expect(xml).toContain('DB upgrade')
+  })
+
+  it('serves an SVG status badge for known services and 404 for unknown ones', async () => {
+    const env = {
+      STATUS_CONFIG: {
+        site: { name: 'Pulseflare' },
+        services: [{ id: 'api', name: 'Core API', checks: [{ type: 'http', url: 'https://api.example.com' }] }],
+        notifications: { providers: [] },
+        maintenances: [],
+      },
+    }
+
+    const okResponse = await worker.fetch(
+      new Request('https://example.com/api/public/badge/api.svg'),
+      env as never,
+      {} as ExecutionContext
+    )
+    const svg = await okResponse.text()
+    expect(okResponse.status).toBe(200)
+    expect(okResponse.headers.get('content-type')).toContain('image/svg+xml')
+    expect(svg).toContain('<svg')
+    expect(svg).toContain('Core API')
+    expect(svg).toContain('unknown')
+
+    const missingResponse = await worker.fetch(
+      new Request('https://example.com/api/public/badge/missing.svg'),
+      env as never,
+      {} as ExecutionContext
+    )
+    expect(missingResponse.status).toBe(404)
+  })
+})
