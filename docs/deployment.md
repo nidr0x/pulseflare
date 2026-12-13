@@ -33,7 +33,9 @@ This optional path deploys from the repository workflow. It does not require Wra
 2. Create a Cloudflare API token.
 3. Add the Cloudflare values to GitHub secrets.
 4. Add the GitHub variable that enables deployment.
-5. Push to `main`.
+5. Push to `main` or `master`.
+
+Run `npm run check:config` locally before deploying to validate `config/pulse.config.ts` and list any required probe or notification secrets.
 
 The workflow finds or creates the D1 database, writes a temporary Wrangler config, applies the migrations, and deploys the Worker with static assets.
 

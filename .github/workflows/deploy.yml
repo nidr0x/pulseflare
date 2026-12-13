@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - main
+      - master
   workflow_dispatch:
 
 # Deploys mutate shared Cloudflare resources (Worker, D1, secrets); run them
@@ -33,13 +34,14 @@ jobs:
 
       - name: Verify project
         run: |
+          npm run check:config
           npm run test
           npm run build
           npm run lint
 
   deploy:
     needs: verify
-    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && vars.PULSEFLARE_ENABLE_DEPLOY == 'true'
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master') && vars.PULSEFLARE_ENABLE_DEPLOY == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
