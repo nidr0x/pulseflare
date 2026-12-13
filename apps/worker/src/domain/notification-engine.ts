@@ -161,37 +161,7 @@ export async function dispatchNotification(
     status: context.status === 'down' ? 'open' : 'resolved',
   }
 
-  if (provider.type !== 'webhook') {
-    await deliverNotification(provider, payload, fetcher, secrets)
-    return
-  }
-
-  const method = provider.method ?? 'POST'
-  const body = buildProviderBody(provider, context)
-  const headers = new Headers(provider.headers)
-
-  if (method === 'GET') {
-    const url = new URL(provider.url)
-    appendWebhookQueryParams(url, body)
-
-    await fetcher(url.toString(), {
-      method: 'GET',
-      headers,
-      signal: AbortSignal.timeout(DEFAULT_WEBHOOK_TIMEOUT_MS),
-    })
-    return
-  }
-
-  if (!headers.has('content-type')) {
-    headers.set('content-type', 'application/json')
-  }
-
-  await fetcher(provider.url, {
-    method,
-    headers,
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(DEFAULT_WEBHOOK_TIMEOUT_MS),
-  })
+  await deliverNotification(provider, payload, fetcher, secrets)
 }
 export function prepareNotificationDispatches(
   database: D1Database,
@@ -375,6 +345,24 @@ function formatIncidentSummary(context: NotificationPayloadContext): string {
   return `${formatIncidentTitle(context)}\n${detail}\nChecked at: ${context.checkedAt}`
 }
 
+async function assertOkResponse(response: Response, errorPrefix: string): Promise<void> {
+  try {
+    if (!response.ok) {
+      throw new Error(`${errorPrefix} ${response.status}`)
+    }
+  } finally {
+    await response.body?.cancel().catch(() => undefined)
+  }
+}
+
+const NTFY_PRIORITY_MAP = {
+  min: 1,
+  low: 2,
+  default: 3,
+  high: 4,
+  urgent: 5,
+} as const
+
 async function deliverDiscordNotification(
   provider: StatusDiscordNotificationProvider,
   context: NotificationPayloadContext,
@@ -420,9 +408,7 @@ async function deliverDiscordNotification(
     signal: AbortSignal.timeout(DEFAULT_WEBHOOK_TIMEOUT_MS),
   })
 
-  if (!response.ok) {
-    throw new Error(`Discord webhook returned HTTP ${response.status}`)
-  }
+  await assertOkResponse(response, 'Discord webhook returned HTTP')
 }
 
 async function deliverSlackNotification(
@@ -468,9 +454,7 @@ async function deliverSlackNotification(
     signal: AbortSignal.timeout(DEFAULT_WEBHOOK_TIMEOUT_MS),
   })
 
-  if (!response.ok) {
-    throw new Error(`Slack webhook returned HTTP ${response.status}`)
-  }
+  await assertOkResponse(response, 'Slack webhook returned HTTP')
 }
 
 async function deliverTelegramNotification(
@@ -500,9 +484,7 @@ async function deliverTelegramNotification(
     signal: AbortSignal.timeout(DEFAULT_WEBHOOK_TIMEOUT_MS),
   })
 
-  if (!response.ok) {
-    throw new Error(`Telegram API returned HTTP ${response.status}`)
-  }
+  await assertOkResponse(response, 'Telegram API returned HTTP')
 }
 
 async function deliverNtfyNotification(
@@ -512,13 +494,9 @@ async function deliverNtfyNotification(
   secrets: Record<string, string>
 ): Promise<void> {
   const baseUrl = (provider.serverUrl ?? 'https://ntfy.sh').replace(/\/+$/, '')
-  const url = `${baseUrl}/${encodeURIComponent(provider.topic)}`
   const isOpen = context.event === 'incident_opened'
   const headers = new Headers({
-    'content-type': 'text/plain; charset=utf-8',
-    title: formatIncidentTitle(context),
-    priority: provider.priority ?? (isOpen ? 'high' : 'default'),
-    tags: (provider.tags ?? [isOpen ? 'rotating_light' : 'white_check_mark']).join(','),
+    'content-type': 'application/json; charset=utf-8',
   })
 
   if (provider.secretName) {
@@ -526,17 +504,23 @@ async function deliverNtfyNotification(
     headers.set('authorization', `Bearer ${token}`)
   }
 
-  const body = context.reason ?? (isOpen ? 'Service is unreachable' : 'Service recovered')
-  const response = await fetcher(url, {
+  const priority = provider.priority ?? (isOpen ? 'high' : 'default')
+  const body = {
+    topic: provider.topic,
+    title: formatIncidentTitle(context),
+    message: context.reason ?? (isOpen ? 'Service is unreachable' : 'Service recovered'),
+    priority: NTFY_PRIORITY_MAP[priority],
+    tags: provider.tags ?? [isOpen ? 'rotating_light' : 'white_check_mark'],
+  }
+
+  const response = await fetcher(baseUrl, {
     method: 'POST',
     headers,
-    body,
+    body: JSON.stringify(body),
     signal: AbortSignal.timeout(DEFAULT_WEBHOOK_TIMEOUT_MS),
   })
 
-  if (!response.ok) {
-    throw new Error(`ntfy returned HTTP ${response.status}`)
-  }
+  await assertOkResponse(response, 'ntfy returned HTTP')
 }
 
 async function deliverNotification(
@@ -596,13 +580,7 @@ async function deliverNotification(
     signal: AbortSignal.timeout(DEFAULT_WEBHOOK_TIMEOUT_MS),
   })
 
-  try {
-    if (!response.ok) {
-      throw new Error(`Webhook returned HTTP ${response.status}`)
-    }
-  } finally {
-    await response.body?.cancel().catch(() => undefined)
-  }
+  await assertOkResponse(response, 'Webhook returned HTTP')
 }
 
 function getRetryDelayMs(attempts: number): number {

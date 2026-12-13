@@ -482,5 +482,32 @@ describe('status config', () => {
         },
       })
     ).toThrow(/invalid notification provider 0 minImpact/i)
+
+    expect(() =>
+      parseStatusConfig({
+        ...base,
+        notifications: {
+          providers: [{ id: 'd1', type: 'discord', webhookUrl: 'http://discord.com/api/webhooks/1/a' }],
+        },
+      })
+    ).toThrow(/invalid notification provider 0 webhookUrl/i)
+
+    expect(() =>
+      parseStatusConfig({
+        ...base,
+        notifications: {
+          providers: [{ id: 's1', type: 'slack', webhookUrl: 'http://hooks.slack.com/services/1/2/3' }],
+        },
+      })
+    ).toThrow(/invalid notification provider 0 webhookUrl/i)
+
+    expect(() =>
+      parseStatusConfig({
+        site: { name: 'Acme Status', url: 'not-a-url' },
+        services: [{ id: 'api', name: 'API', checks: [{ type: 'http', url: 'https://a.dev' }] }],
+        notifications: { providers: [] },
+        maintenances: [],
+      })
+    ).toThrow(/invalid site url/i)
   })
 })
