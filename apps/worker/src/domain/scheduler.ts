@@ -465,7 +465,6 @@ async function pruneHistoricalData(database: D1Database, retentionDays: number, 
   const cutoff = new Date(Date.parse(now) - retentionDays * 24 * 60 * 60 * 1000).toISOString()
   await database.batch([
     database.prepare('DELETE FROM check_results WHERE recorded_at < ?').bind(cutoff),
-    database.prepare('DELETE FROM latency_points WHERE recorded_at < ?').bind(cutoff),
     database.prepare('DELETE FROM daily_check_rollups WHERE day < ?').bind(cutoff.slice(0, 10)),
     database.prepare('DELETE FROM scheduler_runs WHERE started_at < ?').bind(cutoff),
     database
@@ -783,11 +782,15 @@ export async function runScheduledChecks(
       const suppressOpenNotification =
         mutation.action === 'open' && isServiceUnderActiveMaintenance(config, service.id, checkedAt)
 
+      let openIncidentId: string | null = null
+      let openIncidentStatementIndex = -1
+
       if (mutation.action === 'open') {
-        const incidentId = crypto.randomUUID()
+        openIncidentId = crypto.randomUUID()
+        openIncidentStatementIndex = statements.length
         statements.push(
           prepareOpenIncident(database, {
-            id: incidentId,
+            id: openIncidentId,
             serviceId: service.id,
             impact: service.impact,
             latestReason: mutation.latestReason,
@@ -799,7 +802,7 @@ export async function runScheduledChecks(
           statements.push(
             ...prepareNotificationDispatches(database, config, {
               mutation,
-              incidentId,
+              incidentId: openIncidentId,
               serviceId: service.id,
               serviceName: service.name,
               occurredAt: checkedAt,
@@ -831,7 +834,9 @@ export async function runScheduledChecks(
         }
       }
 
-      await database.batch(statements)
+      const batchResults = (await database.batch(statements)) as
+        | Array<{ meta?: { changes?: number } }>
+        | undefined
 
       if (mutation.action === 'resolve' && existingOpenIncident) {
         emitObservabilityEvent(
@@ -843,8 +848,14 @@ export async function runScheduledChecks(
       }
 
       if (mutation.action === 'open') {
-        const persistedIncident = await findOpenIncident(database, service.id)
-        if (!persistedIncident) {
+        const insertedOpenIncident =
+          openIncidentStatementIndex >= 0 &&
+          batchResults?.[openIncidentStatementIndex]?.meta?.changes === 1
+        const persistedIncidentId = insertedOpenIncident
+          ? openIncidentId
+          : (await findOpenIncident(database, service.id))?.id ?? null
+
+        if (!persistedIncidentId) {
           throw new Error(`Open incident was not persisted for service ${service.id}`)
         }
 
@@ -852,7 +863,7 @@ export async function runScheduledChecks(
           'info',
           'incident.opened',
           {
-            incidentId: persistedIncident.id,
+            incidentId: persistedIncidentId,
             serviceId: service.id,
             notificationsSuppressed: suppressOpenNotification,
           },

@@ -101,7 +101,6 @@ function assertSchemaShape(scenario) {
     'check_results',
     'daily_check_rollups',
     'incidents',
-    'latency_points',
     'notification_outbox',
     'scheduler_lease',
     'scheduler_runs',
@@ -115,6 +114,10 @@ function assertSchemaShape(scenario) {
     .sort()
 
   assert.deepEqual(tableNames, expectedTables.slice().sort())
+  assert.equal(
+    query(scenario, "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'latency_points'").length,
+    0
+  )
 
   const outboxColumns = query(scenario, "PRAGMA table_info('notification_outbox')").map((row) => row.name)
   assert.ok(outboxColumns.includes('claimed_by'))
@@ -130,7 +133,7 @@ function assertSchemaShape(scenario) {
   assert.ok(indexNames.includes('incidents_one_open_per_service_idx'))
   assert.ok(indexNames.includes('notification_outbox_delivery_idx'))
   assert.ok(indexNames.includes('check_results_recorded_idx'))
-  assert.ok(indexNames.includes('latency_points_recorded_idx'))
+  assert.equal(indexNames.includes('latency_points_recorded_idx'), false)
   assert.ok(indexNames.includes('daily_check_rollups_day_idx'))
   assert.ok(indexNames.includes('incidents_opened_at_idx'))
   assert.ok(indexNames.includes('scheduler_runs_status_finished_idx'))
@@ -145,6 +148,7 @@ const allMigrations = [
   '0005_daily_rollups_and_incident_impact.sql',
   '0006_snapshot_state.sql',
   '0007_query_indexes.sql',
+  '0008_drop_latency_points.sql',
 ]
 
 describe('D1 migrations', () => {
@@ -192,6 +196,7 @@ describe('D1 migrations', () => {
         '0005_daily_rollups_and_incident_impact.sql',
         '0006_snapshot_state.sql',
         '0007_query_indexes.sql',
+        '0008_drop_latency_points.sql',
       ])
       applyMigrations(scenario)
 

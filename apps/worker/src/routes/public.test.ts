@@ -671,9 +671,20 @@ describe('/api/public/maintenance', () => {
 })
 
 describe('/api/health', () => {
-  function createDatabase(runs: Array<Record<string, unknown>>) {
+  function createDatabase(
+    runs: Array<Record<string, unknown>>,
+    outboxCounts: Array<{ status: string; count: number }> = []
+  ) {
     return {
       prepare(query: string) {
+        if (query.includes('FROM notification_outbox')) {
+          return {
+            async all() {
+              return { results: outboxCounts }
+            },
+          }
+        }
+
         expect(query).toContain('FROM scheduler_runs')
         return {
           async first() {
@@ -705,7 +716,10 @@ describe('/api/health', () => {
     }
   }
 
-  function requestHealth(runs: Array<Record<string, unknown>>) {
+  function requestHealth(
+    runs: Array<Record<string, unknown>>,
+    outboxCounts: Array<{ status: string; count: number }> = []
+  ) {
     return worker.fetch(
       new Request('https://example.com/api/health'),
       {
@@ -716,7 +730,7 @@ describe('/api/health', () => {
           notifications: { providers: [] },
           maintenances: [],
         },
-        PULSEFLARE_D1: createDatabase(runs),
+        PULSEFLARE_D1: createDatabase(runs, outboxCounts),
       } as never,
       {} as ExecutionContext
     )
@@ -725,10 +739,16 @@ describe('/api/health', () => {
   it('keeps a recent successful run healthy while a newer run is still running', async () => {
     vi.setSystemTime(new Date('2026-04-25T08:03:00.000Z'))
 
-    const response = await requestHealth([
-      run('running-2', 'running', '2026-04-25T08:02:00.000Z', null),
-      run('success-1', 'succeeded', '2026-04-25T08:00:00.000Z', '2026-04-25T08:01:00.000Z'),
-    ])
+    const response = await requestHealth(
+      [
+        run('running-2', 'running', '2026-04-25T08:02:00.000Z', null),
+        run('success-1', 'succeeded', '2026-04-25T08:00:00.000Z', '2026-04-25T08:01:00.000Z'),
+      ],
+      [
+        { status: 'retrying', count: 1 },
+        { status: 'failed', count: 2 },
+      ]
+    )
 
     expect(response.status).toBe(200)
     expect(response.headers.get('cache-control')).toBe('no-store')
@@ -741,6 +761,7 @@ describe('/api/health', () => {
         finishedAt: '2026-04-25T08:01:00.000Z',
         servicesChecked: 1,
       },
+      notifications: { pending: 0, retrying: 1, failed: 2 },
     })
   })
 
@@ -781,7 +802,11 @@ describe('/api/health', () => {
     ])
 
     expect(response.status).toBe(503)
-    await expect(response.json()).resolves.toEqual({ status: 'degraded', lastRun: null })
+    await expect(response.json()).resolves.toEqual({
+      status: 'degraded',
+      lastRun: null,
+      notifications: { pending: 0, retrying: 0, failed: 0 },
+    })
   })
 })
 

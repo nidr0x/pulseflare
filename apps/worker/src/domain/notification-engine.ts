@@ -44,6 +44,40 @@ const NOTIFICATION_BATCH_SIZE = 20
 const NOTIFICATION_CLAIM_MS = 2 * 60_000
 const NOTIFICATION_CONCURRENCY = 4
 const DEFAULT_WEBHOOK_TIMEOUT_MS = 10_000
+const MAX_RETRY_DELAY_MS = 60 * 60_000
+
+class NotificationDeliveryError extends Error {
+  readonly retryAfterMs?: number
+
+  constructor(message: string, retryAfterMs?: number) {
+    super(message)
+    this.name = 'NotificationDeliveryError'
+    this.retryAfterMs = retryAfterMs
+  }
+}
+
+function parseRetryAfterMs(headerValue: string | null | undefined, nowMs: number): number | undefined {
+  if (!headerValue) {
+    return undefined
+  }
+
+  const trimmed = headerValue.trim()
+  if (!trimmed) {
+    return undefined
+  }
+
+  if (/^\d+$/.test(trimmed)) {
+    const seconds = Number(trimmed)
+    return Number.isFinite(seconds) ? Math.min(MAX_RETRY_DELAY_MS, Math.max(0, seconds * 1000)) : undefined
+  }
+
+  const targetMs = Date.parse(trimmed)
+  if (!Number.isFinite(targetMs)) {
+    return undefined
+  }
+
+  return Math.min(MAX_RETRY_DELAY_MS, Math.max(0, targetMs - nowMs))
+}
 
 function matchesMinImpact(
   provider: StatusNotificationProvider,
@@ -345,10 +379,15 @@ function formatIncidentSummary(context: NotificationPayloadContext): string {
   return `${formatIncidentTitle(context)}\n${detail}\nChecked at: ${context.checkedAt}`
 }
 
-async function assertOkResponse(response: Response, errorPrefix: string): Promise<void> {
+async function assertOkResponse(
+  response: Response,
+  errorPrefix: string,
+  nowMs = Date.now()
+): Promise<void> {
   try {
     if (!response.ok) {
-      throw new Error(`${errorPrefix} ${response.status}`)
+      const retryAfterMs = parseRetryAfterMs(response.headers?.get('retry-after'), nowMs)
+      throw new NotificationDeliveryError(`${errorPrefix} ${response.status}`, retryAfterMs)
     }
   } finally {
     await response.body?.cancel().catch(() => undefined)
@@ -527,7 +566,8 @@ async function deliverNotification(
   provider: StatusNotificationProvider,
   payload: NotificationPayload,
   fetcher: typeof fetch,
-  secrets: Record<string, string>
+  secrets: Record<string, string>,
+  nowMs = Date.now()
 ): Promise<void> {
   if (provider.type === 'discord') {
     await deliverDiscordNotification(provider, getNotificationPayloadContext(payload), fetcher, secrets)
@@ -580,11 +620,11 @@ async function deliverNotification(
     signal: AbortSignal.timeout(DEFAULT_WEBHOOK_TIMEOUT_MS),
   })
 
-  await assertOkResponse(response, 'Webhook returned HTTP')
+  await assertOkResponse(response, 'Webhook returned HTTP', nowMs)
 }
 
 function getRetryDelayMs(attempts: number): number {
-  return Math.min(60 * 60_000, 2 ** Math.max(0, attempts - 1) * 60_000)
+  return Math.min(MAX_RETRY_DELAY_MS, 2 ** Math.max(0, attempts - 1) * 60_000)
 }
 
 async function markNotificationFailure(
@@ -597,7 +637,9 @@ async function markNotificationFailure(
   const attempts = row.attempts + 1
   const status = attempts >= MAX_NOTIFICATION_ATTEMPTS ? 'failed' : 'retrying'
   const reason = error instanceof Error ? error.message.slice(0, 500) : 'Unknown notification delivery error'
-  const nextAttemptAt = new Date(now.getTime() + getRetryDelayMs(attempts)).toISOString()
+  const retryAfterMs = error instanceof NotificationDeliveryError ? error.retryAfterMs : undefined
+  const delayMs = Math.min(MAX_RETRY_DELAY_MS, Math.max(getRetryDelayMs(attempts), retryAfterMs ?? 0))
+  const nextAttemptAt = new Date(now.getTime() + delayMs).toISOString()
 
   await database
     .prepare(
@@ -707,7 +749,13 @@ export async function dispatchPendingNotifications(
     }
 
     try {
-      await deliverNotification(provider, JSON.parse(row.payload_json) as NotificationPayload, fetcher, secrets)
+      await deliverNotification(
+        provider,
+        JSON.parse(row.payload_json) as NotificationPayload,
+        fetcher,
+        secrets,
+        now.getTime()
+      )
       await database
         .prepare(
           `

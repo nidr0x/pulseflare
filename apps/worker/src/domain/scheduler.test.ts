@@ -523,7 +523,7 @@ describe('runScheduledChecks', () => {
         downCount: 0,
       }),
     ])
-    expect(state.batchCalls).toEqual([2, 2, 6])
+    expect(state.batchCalls).toEqual([2, 2, 5])
   })
 
   it('persists a scheduler run to SQLite and serves it through the public snapshot', async () => {

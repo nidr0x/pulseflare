@@ -312,11 +312,6 @@ describe('scheduler lifecycle (real migrations)', () => {
       .run(crypto.randomUUID(), 'legacy', staleAt, 'up', 'legacy check', 'default')
     raw
       .prepare(
-        'INSERT INTO latency_points (id, service_id, recorded_at, latency_ms, location_label) VALUES (?, ?, ?, ?, ?)'
-      )
-      .run(crypto.randomUUID(), 'legacy', staleAt, 42, 'default')
-    raw
-      .prepare(
         'INSERT INTO daily_check_rollups (service_id, day, location_label, up_count, down_count) VALUES (?, ?, ?, ?, ?)'
       )
       .run('legacy', staleAt.slice(0, 10), 'default', 1, 0)
@@ -346,9 +341,6 @@ describe('scheduler lifecycle (real migrations)', () => {
       oldResults: raw
         .prepare('SELECT COUNT(*) AS count FROM check_results WHERE service_id = ?')
         .get('legacy') as { count: number },
-      oldLatency: raw
-        .prepare('SELECT COUNT(*) AS count FROM latency_points WHERE service_id = ?')
-        .get('legacy') as { count: number },
       oldRollups: raw
         .prepare('SELECT COUNT(*) AS count FROM daily_check_rollups WHERE service_id = ?')
         .get('legacy') as { count: number },
@@ -366,7 +358,6 @@ describe('scheduler lifecycle (real migrations)', () => {
     }
 
     expect(remaining.oldResults.count).toBe(0)
-    expect(remaining.oldLatency.count).toBe(0)
     expect(remaining.oldRollups.count).toBe(0)
     expect(remaining.oldRuns.count).toBe(0)
     expect(remaining.oldOutbox.count).toBe(0)

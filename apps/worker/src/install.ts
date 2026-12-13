@@ -35,14 +35,6 @@ CREATE TABLE IF NOT EXISTS incidents (
   CHECK ((status = 'open' AND resolved_at IS NULL) OR status = 'resolved')
 );
 
-CREATE TABLE IF NOT EXISTS latency_points (
-  id TEXT PRIMARY KEY,
-  service_id TEXT NOT NULL REFERENCES services(id) ON DELETE CASCADE,
-  recorded_at TEXT NOT NULL,
-  latency_ms INTEGER NOT NULL CHECK (latency_ms >= 0),
-  location_label TEXT NOT NULL
-);
-
 CREATE TABLE IF NOT EXISTS check_results (
   id TEXT PRIMARY KEY,
   service_id TEXT NOT NULL REFERENCES services(id) ON DELETE CASCADE,
@@ -107,7 +99,6 @@ CREATE TABLE IF NOT EXISTS snapshot_state (
 
 CREATE INDEX IF NOT EXISTS check_results_service_recorded_idx ON check_results(service_id, recorded_at);
 CREATE INDEX IF NOT EXISTS check_results_recorded_idx ON check_results(recorded_at);
-CREATE INDEX IF NOT EXISTS latency_points_recorded_idx ON latency_points(recorded_at);
 CREATE INDEX IF NOT EXISTS notification_outbox_created_status_idx ON notification_outbox(status, created_at);
 CREATE INDEX IF NOT EXISTS notification_outbox_pending_idx ON notification_outbox(status, next_attempt_at);
 CREATE INDEX IF NOT EXISTS notification_outbox_claim_idx

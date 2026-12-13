@@ -400,3 +400,35 @@ export async function getLatestCompletedSchedulerRun(database: D1Database): Prom
     errorMessage: result.error_message,
   }
 }
+
+export type NotificationOutboxHealth = {
+  pending: number
+  retrying: number
+  failed: number
+}
+
+export async function getNotificationOutboxHealth(
+  database: D1Database
+): Promise<NotificationOutboxHealth> {
+  const result = (await database
+    .prepare(
+      `
+        SELECT status, COUNT(*) AS count
+        FROM notification_outbox
+        WHERE status IN ('pending', 'retrying', 'failed')
+        GROUP BY status
+      `
+    )
+    .all()) as D1Result<{ status: string; count: number | string }>
+
+  const health: NotificationOutboxHealth = { pending: 0, retrying: 0, failed: 0 }
+
+  for (const row of result.results ?? []) {
+    const count = Number(row.count ?? 0)
+    if (row.status === 'pending') health.pending = count
+    else if (row.status === 'retrying') health.retrying = count
+    else if (row.status === 'failed') health.failed = count
+  }
+
+  return health
+}

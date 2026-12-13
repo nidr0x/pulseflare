@@ -3,10 +3,11 @@ import type { StatusConfig, StatusService } from '@pulseflare/schema'
 import { getWorkerDatabase } from '../config'
 import { getRuntimeConfig } from '../install'
 import {
+  getLatestCompletedSchedulerRun,
+  getNotificationOutboxHealth,
   getPublicServiceHistory,
   listPublicIncidents,
   listPublicServiceStatuses,
-  getLatestCompletedSchedulerRun,
   readMaterializedSnapshotServices,
   type PublicServiceHistoryRecord,
   type PublicServiceStatusRecord,
@@ -510,7 +511,10 @@ export async function handleHealth(env: unknown, now = new Date()): Promise<Resp
     return Response.json({ status: 'unknown', lastRun: null }, { status: 503, headers })
   }
 
-  const lastRun = await getLatestCompletedSchedulerRun(database)
+  const [lastRun, notifications] = await Promise.all([
+    getLatestCompletedSchedulerRun(database),
+    getNotificationOutboxHealth(database),
+  ])
   const staleAfterMinutes = getRuntimeConfig(env).staleAfterMinutes ?? DEFAULT_STALE_AFTER_MINUTES
   const healthy =
     lastRun?.status === 'succeeded' &&
@@ -529,6 +533,7 @@ export async function handleHealth(env: unknown, now = new Date()): Promise<Resp
             servicesChecked: lastRun.servicesChecked,
           }
         : null,
+      notifications,
     },
     { status: healthy ? 200 : 503, headers }
   )
