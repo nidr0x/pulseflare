@@ -1,5 +1,5 @@
 # Authoritative Pulseflare worker config.
-name = "pulseflare-worker"
+name = "pulseflare-status"
 main = "src/index.ts"
 compatibility_date = "2026-04-18"
 
@@ -22,6 +22,6 @@ crons = ["* * * * *"]
 
 [[d1_databases]]
 binding = "PULSEFLARE_D1"
-database_name = "pulseflare_d1"
+database_name = "pulseflare-d1"
 database_id = "00000000-0000-0000-0000-000000000000"
 migrations_dir = "migrations"

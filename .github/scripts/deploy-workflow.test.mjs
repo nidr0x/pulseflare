@@ -5,7 +5,7 @@ import { describe, it } from 'node:test'
 const WORKFLOW_PATH = new URL('../workflows/deploy.yml', import.meta.url)
 
 describe('deploy workflow', () => {
-  it('allows enabled deploys from pushes and manual runs on main', () => {
+  it('allows enabled deploys from pushes and manual runs on main or master', () => {
     const workflow = readFileSync(WORKFLOW_PATH, 'utf8')
     const deployJob = workflow.slice(workflow.indexOf('  deploy:'))
     const condition = deployJob.split('\n').find((line) => line.trimStart().startsWith('if:'))
@@ -13,7 +13,14 @@ describe('deploy workflow', () => {
     assert.match(condition, /github\.event_name == 'push'/)
     assert.match(condition, /github\.event_name == 'workflow_dispatch'/)
     assert.match(condition, /github\.ref == 'refs\/heads\/main'/)
+    assert.match(condition, /github\.ref == 'refs\/heads\/master'/)
     assert.match(condition, /vars\.PULSEFLARE_ENABLE_DEPLOY == 'true'/)
+  })
+
+  it('runs check:config during verify', () => {
+    const workflow = readFileSync(WORKFLOW_PATH, 'utf8')
+    const verifyJob = workflow.slice(workflow.indexOf('  verify:'), workflow.indexOf('  deploy:'))
+    assert.match(verifyJob, /npm run check:config/)
   })
 
   it('queues overlapping deploys with a ref-scoped concurrency group', () => {
