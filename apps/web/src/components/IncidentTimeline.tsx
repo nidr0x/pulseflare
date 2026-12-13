@@ -29,7 +29,7 @@ type TimelineEntry =
     })
 
 function matchesService(services: string[], selectedService: string | undefined): boolean {
-  if (!selectedService || selectedService === 'all') {
+  if (!selectedService || selectedService === 'all' || services.length === 0) {
     return true
   }
 

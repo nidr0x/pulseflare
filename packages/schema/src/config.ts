@@ -395,7 +395,7 @@ function assertStatusProvider(value: unknown, index: number): asserts value is S
     }
 
     if (value.webhookUrl !== undefined) {
-      assertHttpUrl(value.webhookUrl, `notification provider ${index} webhookUrl`)
+      assertHttpsUrl(value.webhookUrl, `notification provider ${index} webhookUrl`)
     }
 
     if (value.username !== undefined) {
@@ -415,7 +415,7 @@ function assertStatusProvider(value: unknown, index: number): asserts value is S
     }
 
     if (value.webhookUrl !== undefined) {
-      assertHttpUrl(value.webhookUrl, `notification provider ${index} webhookUrl`)
+      assertHttpsUrl(value.webhookUrl, `notification provider ${index} webhookUrl`)
     }
 
     if (value.channel !== undefined) {
@@ -532,7 +532,7 @@ export function parseStatusConfig(config: unknown): StatusConfig {
   }
 
   if (site.url !== undefined) {
-    assertNonEmptyString(site.url, 'site url')
+    assertHttpUrl(site.url, 'site url')
   }
 
   const brand = site.brand

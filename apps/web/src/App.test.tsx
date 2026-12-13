@@ -244,6 +244,28 @@ describe('App', () => {
     expect(filterEntriesByService(incidents, 'alerts-pipeline')).toHaveLength(1)
     expect(filterEntriesByService(incidents, 'edge-api')).toHaveLength(1)
     expect(filterEntriesByService(incidents, 'all')).toHaveLength(incidents.length)
+
+    const globalMaintenances = [
+      {
+        id: 'm-global',
+        title: 'Global maintenance',
+        body: 'Applies to all services.',
+        start: '2026-04-20T08:00:00.000Z',
+        status: 'scheduled' as const,
+        services: [],
+      },
+      {
+        id: 'm-other',
+        title: 'Other maintenance',
+        body: 'Applies to another service.',
+        start: '2026-04-20T09:00:00.000Z',
+        status: 'scheduled' as const,
+        services: ['edge-api'],
+      },
+    ]
+
+    expect(filterEntriesByService(globalMaintenances, 'alerts-pipeline')).toHaveLength(1)
+    expect(filterEntriesByService(globalMaintenances, 'alerts-pipeline')[0]?.id).toBe('m-global')
   })
 
   it('merges incidents and maintenance into one chronological timeline view', () => {

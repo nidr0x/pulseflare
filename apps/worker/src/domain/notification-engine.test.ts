@@ -400,11 +400,63 @@ describe('notification engine', () => {
     )
     const [ntfyUrl, ntfyInit] = fetcher.mock.calls[3] ?? []
     const ntfyHeaders = new Headers(ntfyInit?.headers)
-    expect(ntfyUrl).toBe('https://ntfy.sh/homelab')
-    expect(ntfyHeaders.get('title')).toBe('[DOWN] Core API')
-    expect(ntfyHeaders.get('priority')).toBe('high')
-    expect(ntfyHeaders.get('tags')).toBe('rotating_light')
+    expect(ntfyUrl).toBe('https://ntfy.sh')
     expect(ntfyHeaders.get('authorization')).toBe('Bearer tk_test')
-    expect(ntfyInit?.body).toBe('HTTP 503')
+    expect(ntfyHeaders.get('content-type')).toContain('application/json')
+    expect(JSON.parse(String(ntfyInit?.body))).toEqual({
+      topic: 'homelab',
+      title: '[DOWN] Core API',
+      message: 'HTTP 503',
+      priority: 4,
+      tags: ['rotating_light'],
+    })
+  })
+
+  it('handles non-ASCII service names in ntfy and cancels response bodies on all providers', async () => {
+    const cancel = vi.fn(async () => undefined)
+    const fetcher = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      body: { cancel },
+    })) as unknown as typeof fetch
+
+    await dispatchNotification(
+      { id: 'ntfy-unicode', type: 'ntfy', topic: 'alerts' },
+      {
+        event: 'incident_opened',
+        serviceId: 'api',
+        serviceName: 'Core API 🚨',
+        status: 'down',
+        reason: 'Timeout',
+        checkedAt: '2026-04-25T08:00:00.000Z',
+      },
+      fetcher
+    )
+
+    expect(cancel).toHaveBeenCalledTimes(1)
+
+    const errorCancel = vi.fn(async () => undefined)
+    const failingFetcher = vi.fn(async () => ({
+      ok: false,
+      status: 502,
+      body: { cancel: errorCancel },
+    })) as unknown as typeof fetch
+
+    await expect(
+      dispatchNotification(
+        { id: 'ops', type: 'webhook', url: 'https://hooks.example.com/status' },
+        {
+          event: 'incident_opened',
+          serviceId: 'api',
+          serviceName: 'API',
+          status: 'down',
+          reason: 'HTTP 503',
+          checkedAt: '2026-04-25T08:00:00.000Z',
+        },
+        failingFetcher
+      )
+    ).rejects.toThrow('Webhook returned HTTP 502')
+
+    expect(errorCancel).toHaveBeenCalledTimes(1)
   })
 })
