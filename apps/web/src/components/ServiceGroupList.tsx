@@ -89,6 +89,80 @@ function summarizeHistory(history: UptimeWindowState[]): Record<UptimeWindowStat
   )
 }
 
+function ServiceUptimeChart({ service }: { service: ServiceRecord }) {
+  const [selectedIndex, setSelectedIndex] = useState<number | null>(null)
+  const historySummary = summarizeHistory(service.history)
+  const historyDays = service.historyDays ?? []
+  const startDay = historyDays[0]
+  const endDay = historyDays.at(-1)
+  const selectedDay = selectedIndex !== null ? historyDays[selectedIndex] : undefined
+  const selectedWindow = selectedIndex !== null ? service.history[selectedIndex] : undefined
+
+  return (
+    <figure className="uptime-chart">
+      <figcaption className="uptime-chart__summary">
+        <span>
+          {service.history.length}-day history · {formatShortDate(startDay)}–{formatShortDate(endDay)}
+        </span>
+        <span>
+          {historySummary.up} operational · {historySummary.degraded} degraded · {historySummary.down}{' '}
+          outages · {historySummary.unknown} no data
+        </span>
+      </figcaption>
+      <div className="uptime-chart__scroll" tabIndex={0} aria-label={`${service.name} uptime chart, scroll horizontally to inspect all days`}>
+        <ul className="uptime-strip" aria-label={`${service.name} daily uptime history`}>
+          {service.history.map((window, index) => {
+            const day = historyDays[index]
+            const label = `${day ? formatHistoryDate(day) : `Day ${index + 1}`}: ${formatWindowLabel(window)}`
+            const isSelected = selectedIndex === index
+
+            return (
+              <li className="uptime-strip__item" aria-label={label} title={label} key={`${service.id}-${day ?? index}`}>
+                <time className="sr-only" dateTime={day}>{label}</time>
+                <button
+                  aria-label={`Inspect ${label}`}
+                  aria-pressed={isSelected}
+                  className={isSelected ? 'uptime-strip__button uptime-strip__button--selected' : 'uptime-strip__button'}
+                  onClick={() => setSelectedIndex((current) => (current === index ? null : index))}
+                  type="button"
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`uptime-strip__bar uptime-strip__bar--${formatWindowState(window)}`}
+                  />
+                </button>
+              </li>
+            )
+          })}
+        </ul>
+      </div>
+      <div className="uptime-chart__axis" aria-hidden="true">
+        <span>{formatShortDate(startDay)}</span>
+        <span>Today</span>
+      </div>
+      {selectedWindow !== undefined ? (
+        <p className="uptime-chart__detail" aria-live="polite">
+          {selectedDay ? formatHistoryDate(selectedDay) : `Day ${(selectedIndex ?? 0) + 1}`}:{' '}
+          <strong>{formatWindowLabel(selectedWindow)}</strong>
+        </p>
+      ) : null}
+      <ul className="uptime-legend" aria-label="Uptime chart legend">
+        {([
+          ['up', 'Operational'],
+          ['degraded', 'Degraded'],
+          ['down', 'Outage'],
+          ['unknown', 'No data'],
+        ] as const).map(([state, label]) => (
+          <li key={state}>
+            <span className={`uptime-legend__swatch uptime-legend__swatch--${formatWindowState(state)}`} aria-hidden="true" />
+            {label}
+          </li>
+        ))}
+      </ul>
+    </figure>
+  )
+}
+
 export const ServiceGroupList = memo(function ServiceGroupList({
   services,
   loadState = 'ready',
@@ -153,61 +227,7 @@ export const ServiceGroupList = memo(function ServiceGroupList({
                       </div>
                     </div>
 
-                    {(() => {
-                      const historySummary = summarizeHistory(service.history)
-                      const historyDays = service.historyDays ?? []
-                      const startDay = historyDays[0]
-                      const endDay = historyDays.at(-1)
-
-                      return (
-                        <figure className="uptime-chart">
-                          <figcaption className="uptime-chart__summary">
-                            <span>
-                              {service.history.length}-day history · {formatShortDate(startDay)}–{formatShortDate(endDay)}
-                            </span>
-                            <span>
-                              {historySummary.up} operational · {historySummary.degraded} degraded · {historySummary.down}{' '}
-                              outages · {historySummary.unknown} no data
-                            </span>
-                          </figcaption>
-                          <div className="uptime-chart__scroll" tabIndex={0} aria-label={`${service.name} uptime chart, scroll horizontally to inspect all days`}>
-                            <ul className="uptime-strip" aria-label={`${service.name} daily uptime history`}>
-                              {service.history.map((window, index) => {
-                                const day = historyDays[index]
-                                const label = `${day ? formatHistoryDate(day) : `Day ${index + 1}`}: ${formatWindowLabel(window)}`
-
-                                return (
-                                  <li className="uptime-strip__item" aria-label={label} title={label} key={`${service.id}-${day ?? index}`}>
-                                    <time className="sr-only" dateTime={day}>{label}</time>
-                                    <span
-                                      aria-hidden="true"
-                                      className={`uptime-strip__bar uptime-strip__bar--${formatWindowState(window)}`}
-                                    />
-                                  </li>
-                                )
-                              })}
-                            </ul>
-                          </div>
-                          <div className="uptime-chart__axis" aria-hidden="true">
-                            <span>{formatShortDate(startDay)}</span>
-                            <span>Today</span>
-                          </div>
-                          <ul className="uptime-legend" aria-label="Uptime chart legend">
-                            {([
-                              ['up', 'Operational'],
-                              ['degraded', 'Degraded'],
-                              ['down', 'Outage'],
-                              ['unknown', 'No data'],
-                            ] as const).map(([state, label]) => (
-                              <li key={state}>
-                                <span className={`uptime-legend__swatch uptime-legend__swatch--${formatWindowState(state)}`} aria-hidden="true" />
-                                {label}
-                              </li>
-                            ))}
-                          </ul>
-                        </figure>
-                      )
-                    })()}
+                    <ServiceUptimeChart service={service} />
 
                     {locations.length > 0 ? (
                       <div role="group" aria-label={`${service.name} ${regionalChecksLabel}`} className="service-locations">

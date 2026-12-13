@@ -20,7 +20,8 @@ Pulseflare stays small: config in code, status data in D1, and deployment throug
 ## Later
 
 - Add more status-page branding options.
-- Add incident RSS or Atom feeds.
+- Add incident RSS or Atom feeds. (Atom feed at `/api/public/feed.xml`)
+- Add SVG status badges (`/api/public/badge/:serviceId.svg`) and latency-based degraded status.
 - Expand external probe support beyond the current region and proxy routing.
 
 ## Non-goals for now

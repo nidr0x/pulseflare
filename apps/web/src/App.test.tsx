@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import App, { resolveRoutePath } from './App'
 import { filterEntriesByService, mergeTimelineEntries } from './components/IncidentTimeline'
 import { HeroStatus } from './components/HeroStatus'
+import { ServiceGroupList } from './components/ServiceGroupList'
 import {
   DEFAULT_PUBLIC_FETCH_TIMEOUT_MS,
   EMPTY_STATUS_SNAPSHOT,
@@ -534,5 +535,29 @@ describe('App', () => {
     expect(formatHistoryDate('invalid')).toBe('Unknown date')
     expect(formatShortDate('2026-04-25')).toBe('25 Apr')
     expect(formatShortDate(undefined)).toBe('Unknown date')
+  })
+
+  it('renders interactive day inspection buttons in the uptime strip', () => {
+    const html = renderToStaticMarkup(
+      <ServiceGroupList
+        services={[
+          {
+            id: 'api',
+            name: 'Core API',
+            group: 'Platform',
+            status: 'operational',
+            uptimePercentage: 100,
+            latencyMs: 32,
+            history: ['up', 'down'],
+            historyDays: ['2026-04-24', '2026-04-25'],
+            locations: [],
+            notes: 'Last checked 2026-04-25T08:00:00.000Z',
+          },
+        ]}
+      />
+    )
+
+    expect(html).toContain('aria-label="Inspect Friday, 24 April 2026: Operational"')
+    expect(html).toContain('aria-pressed="false"')
   })
 })

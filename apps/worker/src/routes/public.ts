@@ -13,7 +13,7 @@ import {
   type PublicServiceStatusRecord,
 } from '../repositories/d1'
 
-type ServiceState = 'operational' | 'outage' | 'unknown'
+type ServiceState = 'operational' | 'degraded' | 'outage' | 'unknown'
 type WindowState = 'up' | 'degraded' | 'down' | 'unknown'
 type PublicMaintenanceStatus = 'scheduled' | 'in_progress' | 'completed'
 type PublicSummaryStatus = 'operational' | 'degraded' | 'unknown'
@@ -84,7 +84,8 @@ function isStale(checkedAt: string | null | undefined, now: Date, staleAfterMinu
 function buildSummaryPayload(
   config: StatusConfig,
   statuses: Map<string, PublicServiceStatusRecord>,
-  now: Date
+  now: Date,
+  degradedCount = 0
 ) {
   const staleAfterMinutes = config.staleAfterMinutes ?? DEFAULT_STALE_AFTER_MINUTES
   const configuredStatuses = config.services
@@ -97,7 +98,7 @@ function buildSummaryPayload(
   const status: PublicSummaryStatus =
     totalCount === 0 || records.length !== totalCount
       ? 'unknown'
-      : downCount > 0
+      : downCount > 0 || degradedCount > 0
         ? 'degraded'
         : upCount === totalCount
           ? 'operational'
@@ -179,6 +180,23 @@ function getHistoryDays(now: Date, days: number): string[] {
   })
 }
 
+function applyDegradedLatencyThreshold(
+  service: StatusService,
+  status: ServiceState,
+  latencyMs: number | null
+): ServiceState {
+  if (
+    status === 'operational' &&
+    service.degradedThresholdMs !== undefined &&
+    latencyMs !== null &&
+    latencyMs >= service.degradedThresholdMs
+  ) {
+    return 'degraded'
+  }
+
+  return status
+}
+
 function buildServicePayload(
   service: StatusService,
   statusRecord: PublicServiceStatusRecord | undefined,
@@ -187,7 +205,12 @@ function buildServicePayload(
   staleAfterMinutes: number
 ) {
   const stale = isStale(statusRecord?.checkedAt, now, staleAfterMinutes)
-  const status = stale ? 'unknown' : mapServiceState(statusRecord?.status)
+  const latencyMs = getMedianLatency(historyRecord?.locations ?? [])
+  const status = applyDegradedLatencyThreshold(
+    service,
+    stale ? 'unknown' : mapServiceState(statusRecord?.status),
+    latencyMs
+  )
 
   return {
     id: service.id,
@@ -195,7 +218,7 @@ function buildServicePayload(
     group: service.group ?? null,
     status,
     uptimePercentage: historyRecord?.uptimePercentage ?? null,
-    latencyMs: getMedianLatency(historyRecord?.locations ?? []),
+    latencyMs,
     history: historyRecord?.history ?? Array.from({ length: HISTORY_WINDOW_DAYS }, () => 'unknown' as const),
     historyDays: historyRecord?.historyDays ?? getHistoryDays(now, HISTORY_WINDOW_DAYS),
     locations: historyRecord?.locations ?? [],
@@ -304,7 +327,13 @@ function resolveMaterializedServices(
     resolvedStatuses.set(service.id, statusRecord)
 
     const stale = isStale(statusRecord.checkedAt, now, staleAfterMinutes)
-    const status = stale ? 'unknown' : mapServiceState(statusRecord.status)
+    const latencyMs =
+      typeof materialized.latencyMs === 'number' ? materialized.latencyMs : null
+    const status = applyDegradedLatencyThreshold(
+      service,
+      stale ? 'unknown' : mapServiceState(statusRecord.status),
+      latencyMs
+    )
 
     return {
       ...materialized,
@@ -491,10 +520,13 @@ export async function handlePublicSnapshot(env: unknown, now = new Date()): Prom
     ? resolved.services
     : await buildRuntimeServicesPayload(config, database, now, statuses)
   const summaryStatuses = resolved ? resolved.statuses : statuses
+  const degradedCount = services.filter(
+    (entry) => entry && typeof entry === 'object' && (entry as { status?: unknown }).status === 'degraded'
+  ).length
 
   return publicJson({
     product: buildPublicProduct(config),
-    summary: buildSummaryPayload(config, summaryStatuses, now),
+    summary: buildSummaryPayload(config, summaryStatuses, now, degradedCount),
     services,
     incidents: buildIncidentPayload(incidents),
     maintenance: buildMaintenancePayload(config, now),
@@ -537,4 +569,123 @@ export async function handleHealth(env: unknown, now = new Date()): Promise<Resp
     },
     { status: healthy ? 200 : 503, headers }
   )
+}
+
+function escapeXml(value: string): string {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&apos;')
+}
+
+export async function handlePublicFeed(env: unknown, now = new Date()): Promise<Response> {
+  const config = getRuntimeConfig(env)
+  const database = getWorkerDatabase(env)
+  const [incidents, maintenance] = await Promise.all([
+    database ? listPublicIncidents(database) : Promise.resolve([]),
+    Promise.resolve(buildMaintenancePayload(config, now)),
+  ])
+
+  const siteUrl = config.site.url && isSafePublicReference(config.site.url) ? config.site.url : undefined
+  const feedId = siteUrl ?? 'urn:pulseflare:status'
+  const incidentEntries = buildIncidentPayload(incidents).map((incident) => ({
+    id: `urn:pulseflare:incident:${incident.id}`,
+    title: `[${incident.status.toUpperCase()}] ${incident.title}`,
+    updated: incident.resolvedAt ?? incident.startedAt,
+    summary: incident.summary,
+  }))
+  const maintenanceEntries = maintenance.map((entry) => ({
+    id: `urn:pulseflare:maintenance:${entry.id}`,
+    title: `[MAINTENANCE:${entry.status.toUpperCase()}] ${entry.title}`,
+    updated: entry.status === 'completed' ? (entry.end ?? entry.start) : entry.start,
+    summary: entry.body,
+  }))
+  const entries = [...incidentEntries, ...maintenanceEntries].sort(
+    (left, right) => Date.parse(right.updated) - Date.parse(left.updated)
+  )
+  const updatedAt = entries[0]?.updated ?? now.toISOString()
+
+  const entryXml = entries
+    .map(
+      (entry) =>
+        `  <entry>\n` +
+        `    <id>${escapeXml(entry.id)}</id>\n` +
+        `    <title>${escapeXml(entry.title)}</title>\n` +
+        `    <updated>${escapeXml(entry.updated)}</updated>\n` +
+        (siteUrl ? `    <link href="${escapeXml(siteUrl)}" />\n` : '') +
+        `    <summary>${escapeXml(entry.summary)}</summary>\n` +
+        `  </entry>`
+    )
+    .join('\n')
+
+  const xml =
+    `<?xml version="1.0" encoding="utf-8"?>\n` +
+    `<feed xmlns="http://www.w3.org/2005/Atom">\n` +
+    `  <id>${escapeXml(feedId)}</id>\n` +
+    `  <title>${escapeXml(config.site.name)} Status</title>\n` +
+    `  <updated>${escapeXml(updatedAt)}</updated>\n` +
+    (siteUrl ? `  <link href="${escapeXml(siteUrl)}" />\n` : '') +
+    (entryXml ? `${entryXml}\n` : '') +
+    `</feed>\n`
+
+  return new Response(xml, {
+    headers: {
+      'content-type': 'application/atom+xml; charset=utf-8',
+      'cache-control': 'public, max-age=60, stale-while-revalidate=120',
+    },
+  })
+}
+
+const BADGE_STYLE: Record<ServiceState, { label: string; color: string }> = {
+  operational: { label: 'operational', color: '#16a34a' },
+  degraded: { label: 'degraded', color: '#d97706' },
+  outage: { label: 'outage', color: '#dc2626' },
+  unknown: { label: 'unknown', color: '#64748b' },
+}
+
+export async function handlePublicBadge(
+  env: unknown,
+  serviceId: string,
+  now = new Date()
+): Promise<Response> {
+  const config = getRuntimeConfig(env)
+  const service = config.services.find((entry) => entry.id === serviceId)
+
+  if (!service) {
+    return Response.json({ error: 'Not Found' }, { status: 404 })
+  }
+
+  const database = getWorkerDatabase(env)
+  const resolved = database
+    ? await resolveFreshMaterializedServices(database, config, now)
+    : null
+  const services = (resolved?.services ?? (await buildServicesPayload(env, now))) as Array<{
+    id?: string
+    status?: ServiceState
+  }>
+  const match = services.find((entry) => entry.id === serviceId)
+  const state: ServiceState = match?.status ?? 'unknown'
+  const badge = BADGE_STYLE[state]
+  const leftWidth = Math.max(60, service.name.length * 7 + 16)
+  const rightWidth = Math.max(70, badge.label.length * 7 + 16)
+  const totalWidth = leftWidth + rightWidth
+
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${totalWidth}" height="20" role="img" aria-label="${escapeXml(service.name)}: ${badge.label}">` +
+    `<rect width="${leftWidth}" height="20" fill="#1e293b" rx="3" />` +
+    `<rect x="${leftWidth}" width="${rightWidth}" height="20" fill="${badge.color}" rx="3" />` +
+    `<rect x="${leftWidth}" width="4" height="20" fill="${badge.color}" />` +
+    `<g fill="#ffffff" text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" font-size="11">` +
+    `<text x="${Math.round(leftWidth / 2)}" y="14">${escapeXml(service.name)}</text>` +
+    `<text x="${leftWidth + Math.round(rightWidth / 2)}" y="14">${badge.label}</text>` +
+    `</g></svg>`
+
+  return new Response(svg, {
+    headers: {
+      'content-type': 'image/svg+xml; charset=utf-8',
+      'cache-control': 'public, max-age=60, stale-while-revalidate=120',
+    },
+  })
 }

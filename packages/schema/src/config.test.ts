@@ -510,4 +510,40 @@ describe('status config', () => {
       })
     ).toThrow(/invalid site url/i)
   })
+
+  it('validates degradedThresholdMs as a positive integer', () => {
+    const parsed = parseStatusConfig({
+      site: { name: 'Acme Status' },
+      services: [
+        {
+          id: 'api',
+          name: 'API',
+          degradedThresholdMs: 500,
+          checks: [{ type: 'http', url: 'https://a.dev' }],
+        },
+      ],
+      notifications: { providers: [] },
+      maintenances: [],
+    })
+
+    expect(parsed.services[0]?.degradedThresholdMs).toBe(500)
+
+    for (const degradedThresholdMs of [0, -10, 12.5]) {
+      expect(() =>
+        parseStatusConfig({
+          site: { name: 'Acme Status' },
+          services: [
+            {
+              id: 'api',
+              name: 'API',
+              degradedThresholdMs,
+              checks: [{ type: 'http', url: 'https://a.dev' }],
+            },
+          ],
+          notifications: { providers: [] },
+          maintenances: [],
+        })
+      ).toThrow(/invalid service api degraded threshold/i)
+    }
+  })
 })

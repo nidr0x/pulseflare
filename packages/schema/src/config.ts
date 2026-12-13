@@ -57,6 +57,7 @@ export type StatusService = {
   impact?: 'minor' | 'major'
   failureThreshold?: number
   recoveryThreshold?: number
+  degradedThresholdMs?: number
   checks: StatusCheck[]
 }
 
@@ -594,6 +595,10 @@ export function parseStatusConfig(config: unknown): StatusConfig {
 
     if (service.recoveryThreshold !== undefined) {
       assertPositiveInteger(service.recoveryThreshold, `service ${service.id} recovery threshold`)
+    }
+
+    if (service.degradedThresholdMs !== undefined) {
+      assertPositiveInteger(service.degradedThresholdMs, `service ${service.id} degraded threshold`)
     }
 
     if (!Array.isArray(service.checks) || service.checks.length === 0) {

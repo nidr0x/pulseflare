@@ -24,6 +24,9 @@ type NotificationPayload = {
   incidentId: string
   serviceId: string
   serviceName?: string
+  impact?: 'minor' | 'major'
+  siteUrl?: string
+  durationMs?: number
   reason: string | null
   occurredAt: string
   status: 'open' | 'resolved'
@@ -113,6 +116,9 @@ type NotificationPayloadContext = {
   event: NotificationDispatch['event']
   serviceId: string
   serviceName: string
+  impact?: 'minor' | 'major'
+  siteUrl?: string
+  durationMs?: number
   status: 'up' | 'down'
   reason: string | null
   checkedAt: string
@@ -124,6 +130,9 @@ function interpolateTemplateValue(value: unknown, context: NotificationPayloadCo
       .replaceAll('$EVENT', context.event)
       .replaceAll('$SERVICE_ID', context.serviceId)
       .replaceAll('$SERVICE_NAME', context.serviceName)
+      .replaceAll('$IMPACT', context.impact ?? '')
+      .replaceAll('$SITE_URL', context.siteUrl ?? '')
+      .replaceAll('$DURATION_MS', context.durationMs !== undefined ? String(context.durationMs) : '')
       .replaceAll('$STATUS', context.status)
       .replaceAll('$REASON', context.reason ?? '')
       .replaceAll('$CHECKED_AT', context.checkedAt)
@@ -154,6 +163,9 @@ function buildProviderBody(
     event: context.event,
     serviceId: context.serviceId,
     serviceName: context.serviceName,
+    ...(context.impact ? { impact: context.impact } : {}),
+    ...(context.siteUrl ? { siteUrl: context.siteUrl } : {}),
+    ...(context.durationMs !== undefined ? { durationMs: context.durationMs } : {}),
     status: context.status,
     reason: context.reason,
     checkedAt: context.checkedAt,
@@ -165,6 +177,9 @@ function getNotificationPayloadContext(payload: NotificationPayload): Notificati
     event: payload.event,
     serviceId: payload.serviceId,
     serviceName: payload.serviceName ?? payload.serviceId,
+    ...(payload.impact ? { impact: payload.impact } : {}),
+    ...(payload.siteUrl ? { siteUrl: payload.siteUrl } : {}),
+    ...(payload.durationMs !== undefined ? { durationMs: payload.durationMs } : {}),
     status: payload.status === 'open' ? 'down' : 'up',
     reason: payload.reason,
     checkedAt: payload.occurredAt,
@@ -206,6 +221,7 @@ export function prepareNotificationDispatches(
     serviceId: string
     serviceName?: string
     occurredAt: string
+    openedAt?: string
   }
 ): D1PreparedStatement[] {
   const serviceImpact =
@@ -220,6 +236,13 @@ export function prepareNotificationDispatches(
     return []
   }
 
+  const serviceConfig = config.services.find((service) => service.id === input.serviceId)
+  const impact = serviceConfig?.impact ?? 'minor'
+  const siteUrl = config.site.url
+  const durationMs =
+    input.mutation.action === 'resolve' && input.openedAt
+      ? Math.max(0, Date.parse(input.occurredAt) - Date.parse(input.openedAt))
+      : undefined
   const status = input.mutation.action === 'open' ? 'open' : 'resolved'
   // The notification grace period is enforced upstream when the scheduler gates
   // incident opening; once an incident is open, the dispatch is immediately due
@@ -230,6 +253,9 @@ export function prepareNotificationDispatches(
     incidentId: input.mutation.action === 'open' ? '' : input.incidentId,
     serviceId: input.serviceId,
     serviceName: input.serviceName ?? input.serviceId,
+    impact,
+    ...(siteUrl ? { siteUrl } : {}),
+    ...(durationMs !== undefined && Number.isFinite(durationMs) ? { durationMs } : {}),
     reason: input.mutation.latestReason,
     occurredAt: input.occurredAt,
     status,
@@ -301,7 +327,9 @@ export async function enqueueNotificationDispatches(
     mutation: IncidentMutation
     incidentId: string
     serviceId: string
+    serviceName?: string
     occurredAt: string
+    openedAt?: string
   }
 ): Promise<void> {
   const statements = prepareNotificationDispatches(database, config, input)

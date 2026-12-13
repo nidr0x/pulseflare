@@ -19,6 +19,7 @@ type OpenIncidentRow = {
   id: string
   status: 'open'
   latest_reason: string | null
+  opened_at?: string
 }
 
 type ServiceStatusRow = {
@@ -37,6 +38,7 @@ type ServiceRuntimeStateRow = {
   open_incident_id: string | null
   open_incident_status: 'open' | null
   open_incident_latest_reason: string | null
+  open_incident_opened_at?: string | null
 }
 
 type ServiceRuntimeState = {
@@ -91,7 +93,8 @@ async function listServiceRuntimeStates(database: D1Database): Promise<Map<strin
                service_status.recovery_count,
                incidents.id AS open_incident_id,
                incidents.status AS open_incident_status,
-               incidents.latest_reason AS open_incident_latest_reason
+               incidents.latest_reason AS open_incident_latest_reason,
+               incidents.opened_at AS open_incident_opened_at
         FROM services
         LEFT JOIN service_status ON service_status.service_id = services.id
         LEFT JOIN incidents ON incidents.service_id = services.id AND incidents.status = 'open'
@@ -118,6 +121,7 @@ async function listServiceRuntimeStates(database: D1Database): Promise<Map<strin
               id: row.open_incident_id,
               status: row.open_incident_status ?? 'open',
               latest_reason: row.open_incident_latest_reason,
+              ...(row.open_incident_opened_at ? { opened_at: row.open_incident_opened_at } : {}),
             }
           : null,
       },
@@ -829,6 +833,7 @@ export async function runScheduledChecks(
               serviceId: service.id,
               serviceName: service.name,
               occurredAt: checkedAt,
+              openedAt: existingOpenIncident.opened_at,
             })
           )
         }

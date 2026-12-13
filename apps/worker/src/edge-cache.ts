@@ -10,6 +10,7 @@ export const PUBLIC_CACHEABLE_ROUTES = [
   '/api/public/services',
   '/api/public/incidents',
   '/api/public/maintenance',
+  '/api/public/feed.xml',
 ] as const
 
 export function getDefaultCache(): Cache | undefined {
