@@ -44,6 +44,16 @@ function updateDocumentMetadata(product: StatusProduct, pathname: RoutePath): vo
   const pageLabel = pathname === '/incidents' ? 'Incidents' : 'Status'
   document.title = `${pageLabel} · ${product.name}`
 
+  if (product.accentColor && /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(product.accentColor)) {
+    document.documentElement.style.setProperty('--accent', product.accentColor)
+  }
+
+  if (product.theme === 'light' || product.theme === 'dark') {
+    document.documentElement.dataset.theme = product.theme
+  } else {
+    delete document.documentElement.dataset.theme
+  }
+
   let description = document.querySelector<HTMLMetaElement>('meta[name="description"]')
   if (!description) {
     description = document.createElement('meta')
@@ -288,6 +298,15 @@ export default function App() {
           />
         )}
       </main>
+
+      <footer className="app-footer">
+        <a className="nav-link" href="/api/public/feed.xml" rel="noopener noreferrer" target="_blank">
+          Atom Feed
+        </a>
+        <a className="nav-link" href="/api/public/badge.svg" rel="noopener noreferrer" target="_blank">
+          Status Badge
+        </a>
+      </footer>
     </div>
   )
 }

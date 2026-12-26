@@ -362,4 +362,82 @@ describe('runConfiguredCheck', () => {
       locationLabel: 'region:iad',
     })
   })
+
+  it('checks expected HTTP response headers and JSON fields', async () => {
+    const fetcher = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ status: 'ok', meta: { version: 2 } }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+    )
+
+    await expect(
+      runConfiguredCheck(
+        {
+          type: 'http',
+          url: 'https://api.example.com/health',
+          expect: {
+            headers: { 'content-type': 'application/json' },
+            json: { status: 'ok', 'meta.version': 2 },
+          },
+        },
+        fetcher
+      )
+    ).resolves.toMatchObject({ status: 'up' })
+
+    await expect(
+      runConfiguredCheck(
+        {
+          type: 'http',
+          url: 'https://api.example.com/health',
+          expect: {
+            json: { 'meta.version': 3 },
+          },
+        },
+        fetcher
+      )
+    ).resolves.toMatchObject({
+      status: 'down',
+      reason: 'Expected JSON field "meta.version" to equal 3 but received 2',
+    })
+  })
+
+  it('runs DNS checks via DoH and validates expected answers', async () => {
+    const fetcher = vi.fn(async () =>
+      Response.json({
+        Status: 0,
+        Answer: [{ data: '93.184.216.34' }],
+      })
+    )
+
+    await expect(
+      runConfiguredCheck(
+        {
+          type: 'dns',
+          hostname: 'example.com',
+          recordType: 'A',
+          expectIncludes: ['93.184.216.34'],
+        },
+        fetcher
+      )
+    ).resolves.toMatchObject({
+      status: 'up',
+      reason: 'DNS example.com (A) -> 93.184.216.34',
+    })
+
+    const nxdomainFetcher = vi.fn(async () => Response.json({ Status: 3 }))
+    await expect(
+      runConfiguredCheck(
+        {
+          type: 'dns',
+          hostname: 'missing.example.com',
+        },
+        nxdomainFetcher
+      )
+    ).resolves.toMatchObject({
+      status: 'down',
+      reason: 'DNS query for missing.example.com (A) failed with status 3',
+    })
+  })
 })

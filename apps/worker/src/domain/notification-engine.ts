@@ -590,7 +590,7 @@ async function deliverNtfyNotification(
   await assertOkResponse(response, 'ntfy returned HTTP')
 }
 
-async function deliverNotification(
+export async function deliverNotification(
   provider: StatusNotificationProvider,
   payload: NotificationPayload,
   fetcher: typeof fetch,

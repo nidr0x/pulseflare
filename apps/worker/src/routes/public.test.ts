@@ -805,6 +805,12 @@ describe('/api/health', () => {
     await expect(response.json()).resolves.toEqual({
       status: 'degraded',
       lastRun: null,
+      diagnostics: {
+        databaseBound: true,
+        migrationsApplied: true,
+        firstRunCompleted: false,
+        hint: 'Waiting for first scheduled cron run or POST /api/install/bootstrap.',
+      },
       notifications: { pending: 0, retrying: 0, failed: 0 },
     })
   })
