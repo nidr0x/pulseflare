@@ -22,6 +22,8 @@ type PublicProductPayload = {
   description: string
   logo?: string
   icon?: string
+  accentColor?: string
+  theme?: 'auto' | 'light' | 'dark'
   navigation: Array<{ label: string; href: string }>
 }
 
@@ -60,6 +62,8 @@ function buildPublicProduct(config: StatusConfig): PublicProductPayload {
     description: config.site.description ?? 'System health and incident reporting',
     ...(brand?.logo && isSafePublicReference(brand.logo) ? { logo: brand.logo } : {}),
     ...(brand?.icon && isSafePublicReference(brand.icon) ? { icon: brand.icon } : {}),
+    ...(brand?.accentColor ? { accentColor: brand.accentColor } : {}),
+    ...(brand?.theme ? { theme: brand.theme } : {}),
     navigation: (config.site.navigation ?? []).filter((item) => isSafePublicReference(item.href)),
   }
 }
@@ -540,13 +544,45 @@ export async function handleHealth(env: unknown, now = new Date()): Promise<Resp
   const database = getWorkerDatabase(env)
 
   if (!database) {
-    return Response.json({ status: 'unknown', lastRun: null }, { status: 503, headers })
+    return Response.json(
+      {
+        status: 'unknown',
+        lastRun: null,
+        diagnostics: {
+          databaseBound: false,
+          hint: 'Missing PULSEFLARE_D1 binding. Configure D1 in wrangler.toml.',
+        },
+      },
+      { status: 503, headers }
+    )
   }
 
-  const [lastRun, notifications] = await Promise.all([
-    getLatestCompletedSchedulerRun(database),
-    getNotificationOutboxHealth(database),
-  ])
+  let lastRun: Awaited<ReturnType<typeof getLatestCompletedSchedulerRun>>
+  let notifications: Awaited<ReturnType<typeof getNotificationOutboxHealth>>
+  try {
+    ;[lastRun, notifications] = await Promise.all([
+      getLatestCompletedSchedulerRun(database),
+      getNotificationOutboxHealth(database),
+    ])
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    const missingSchema = /no such table/i.test(message)
+    return Response.json(
+      {
+        status: 'degraded',
+        lastRun: null,
+        diagnostics: {
+          databaseBound: true,
+          migrationsApplied: !missingSchema,
+          hint: missingSchema
+            ? 'Run wrangler d1 migrations apply pulseflare_d1 --remote --config apps/worker/wrangler.toml'
+            : message,
+        },
+      },
+      { status: 503, headers }
+    )
+  }
+
   const staleAfterMinutes = getRuntimeConfig(env).staleAfterMinutes ?? DEFAULT_STALE_AFTER_MINUTES
   const healthy =
     lastRun?.status === 'succeeded' &&
@@ -566,6 +602,16 @@ export async function handleHealth(env: unknown, now = new Date()): Promise<Resp
           }
         : null,
       notifications,
+      ...(lastRun
+        ? {}
+        : {
+            diagnostics: {
+              databaseBound: true,
+              migrationsApplied: true,
+              firstRunCompleted: false,
+              hint: 'Waiting for first scheduled cron run or POST /api/install/bootstrap.',
+            },
+          }),
     },
     { status: healthy ? 200 : 503, headers }
   )
@@ -645,6 +691,38 @@ const BADGE_STYLE: Record<ServiceState, { label: string; color: string }> = {
   unknown: { label: 'unknown', color: '#64748b' },
 }
 
+function renderStatusBadgeSvg(label: string, state: ServiceState): string {
+  const badge = BADGE_STYLE[state]
+  const leftWidth = Math.max(60, label.length * 7 + 16)
+  const rightWidth = Math.max(70, badge.label.length * 7 + 16)
+  const totalWidth = leftWidth + rightWidth
+
+  return (
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${totalWidth}" height="20" role="img" aria-label="${escapeXml(label)}: ${badge.label}">` +
+    `<rect width="${leftWidth}" height="20" fill="#1e293b" rx="3" />` +
+    `<rect x="${leftWidth}" width="${rightWidth}" height="20" fill="${badge.color}" rx="3" />` +
+    `<rect x="${leftWidth}" width="4" height="20" fill="${badge.color}" />` +
+    `<g fill="#ffffff" text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" font-size="11">` +
+    `<text x="${Math.round(leftWidth / 2)}" y="14">${escapeXml(label)}</text>` +
+    `<text x="${leftWidth + Math.round(rightWidth / 2)}" y="14">${badge.label}</text>` +
+    `</g></svg>`
+  )
+}
+
+export async function handlePublicGlobalBadge(env: unknown, now = new Date()): Promise<Response> {
+  const config = getRuntimeConfig(env)
+  const statuses = await getRuntimeServiceStatuses(env)
+  const summary = buildSummaryPayload(config, statuses, now)
+  const svg = renderStatusBadgeSvg(config.site.name, summary.status)
+
+  return new Response(svg, {
+    headers: {
+      'content-type': 'image/svg+xml; charset=utf-8',
+      'cache-control': 'public, max-age=60, stale-while-revalidate=120',
+    },
+  })
+}
+
 export async function handlePublicBadge(
   env: unknown,
   serviceId: string,
@@ -667,20 +745,7 @@ export async function handlePublicBadge(
   }>
   const match = services.find((entry) => entry.id === serviceId)
   const state: ServiceState = match?.status ?? 'unknown'
-  const badge = BADGE_STYLE[state]
-  const leftWidth = Math.max(60, service.name.length * 7 + 16)
-  const rightWidth = Math.max(70, badge.label.length * 7 + 16)
-  const totalWidth = leftWidth + rightWidth
-
-  const svg =
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${totalWidth}" height="20" role="img" aria-label="${escapeXml(service.name)}: ${badge.label}">` +
-    `<rect width="${leftWidth}" height="20" fill="#1e293b" rx="3" />` +
-    `<rect x="${leftWidth}" width="${rightWidth}" height="20" fill="${badge.color}" rx="3" />` +
-    `<rect x="${leftWidth}" width="4" height="20" fill="${badge.color}" />` +
-    `<g fill="#ffffff" text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" font-size="11">` +
-    `<text x="${Math.round(leftWidth / 2)}" y="14">${escapeXml(service.name)}</text>` +
-    `<text x="${leftWidth + Math.round(rightWidth / 2)}" y="14">${badge.label}</text>` +
-    `</g></svg>`
+  const svg = renderStatusBadgeSvg(service.name, state)
 
   return new Response(svg, {
     headers: {

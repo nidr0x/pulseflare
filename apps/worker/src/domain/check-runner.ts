@@ -1,4 +1,4 @@
-import type { StatusCheck } from '@pulseflare/schema'
+import type { StatusCheck, StatusDnsCheck } from '@pulseflare/schema'
 
 export type CheckRunResult = {
   status: 'up' | 'down'
@@ -16,8 +16,92 @@ type TcpConnector = (address: { hostname: string; port: number }) => {
 const MAX_RESPONSE_BODY_BYTES = 64 * 1024
 const DEFAULT_HTTP_CHECK_TIMEOUT_MS = 5_000
 const DEFAULT_TCP_CHECK_TIMEOUT_MS = 3_000
+const DEFAULT_DNS_CHECK_TIMEOUT_MS = 5_000
 const DEFAULT_REMOTE_PROBE_TIMEOUT_MS = 15_000
 const MAX_REMOTE_LATENCY_MS = 10 * 60_000
+const DOH_ENDPOINT = 'https://cloudflare-dns.com/dns-query'
+
+function resolveDotPath(root: unknown, path: string): unknown {
+  let current: unknown = root
+  for (const segment of path.split('.')) {
+    if (!current || typeof current !== 'object' || Array.isArray(current)) {
+      return undefined
+    }
+    current = (current as Record<string, unknown>)[segment]
+  }
+  return current
+}
+
+async function runDnsCheck(check: StatusDnsCheck, fetcher: Fetcher): Promise<CheckRunResult> {
+  const recordType = check.recordType ?? 'A'
+  const queryUrl = `${DOH_ENDPOINT}?name=${encodeURIComponent(check.hostname)}&type=${encodeURIComponent(recordType)}`
+  const startedAt = Date.now()
+
+  try {
+    const response = await fetcher(queryUrl, {
+      method: 'GET',
+      headers: { accept: 'application/dns-json' },
+      signal: AbortSignal.timeout(check.timeoutMs ?? DEFAULT_DNS_CHECK_TIMEOUT_MS),
+    })
+    const latencyMs = Date.now() - startedAt
+
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined)
+      return {
+        status: 'down',
+        reason: `DNS query for ${check.hostname} (${recordType}) returned HTTP ${response.status}`,
+        latencyMs,
+      }
+    }
+
+    const payload = (await response.json()) as {
+      Status?: number
+      Answer?: Array<{ data?: string }>
+    }
+
+    if (payload.Status !== 0) {
+      return {
+        status: 'down',
+        reason: `DNS query for ${check.hostname} (${recordType}) failed with status ${payload.Status ?? 'unknown'}`,
+        latencyMs,
+      }
+    }
+
+    const answers = (payload.Answer ?? [])
+      .map((entry) => entry.data)
+      .filter((data): data is string => typeof data === 'string' && data.length > 0)
+
+    if (answers.length === 0) {
+      return {
+        status: 'down',
+        reason: `DNS query for ${check.hostname} (${recordType}) returned no answers`,
+        latencyMs,
+      }
+    }
+
+    for (const expected of check.expectIncludes ?? []) {
+      const matched = answers.some((answer) => answer.toLowerCase().includes(expected.toLowerCase()))
+      if (!matched) {
+        return {
+          status: 'down',
+          reason: `Expected DNS ${recordType} answer for ${check.hostname} to include "${expected}"`,
+          latencyMs,
+        }
+      }
+    }
+
+    return {
+      status: 'up',
+      reason: `DNS ${check.hostname} (${recordType}) -> ${answers.join(', ')}`,
+      latencyMs,
+    }
+  } catch (error) {
+    return {
+      status: 'down',
+      reason: error instanceof Error ? error.message : `DNS query failed for ${check.hostname}`,
+    }
+  }
+}
 
 function formatExpectedStatuses(statuses: number[]): string {
   return statuses.join(', ')
@@ -315,6 +399,10 @@ export async function runConfiguredCheck(
     return runTcpCheck(check.target, check.timeoutMs, tcpConnect ?? (await getDefaultTcpConnector()))
   }
 
+  if (check.type === 'dns') {
+    return runDnsCheck(check, fetcher)
+  }
+
   const method = check.method ?? 'GET'
   const startedAt = Date.now()
 
@@ -345,12 +433,26 @@ export async function runConfiguredCheck(
       }
     }
 
+    const expectedHeaders = Object.entries(check.expect?.headers ?? {})
+    for (const [headerName, expectedValue] of expectedHeaders) {
+      const actualValue = response.headers.get(headerName)
+      if (actualValue?.trim() !== expectedValue.trim()) {
+        await response.body?.cancel().catch(() => undefined)
+        return {
+          status: 'down',
+          reason: `Expected response header "${headerName}" to equal "${expectedValue}" but received "${actualValue ?? ''}"`,
+          latencyMs,
+        }
+      }
+    }
+
+    const expectedJsonEntries = Object.entries(check.expect?.json ?? {})
     const bodyExpectations = [
       ...(check.expect?.bodyIncludes ?? []),
       ...(check.expect?.bodyExcludes ?? []),
     ]
     let bodyText = ''
-    if (bodyExpectations.length > 0) {
+    if (bodyExpectations.length > 0 || expectedJsonEntries.length > 0) {
       bodyText = await readResponseBody(response)
     } else {
       await response.body?.cancel().catch(() => undefined)
@@ -372,6 +474,30 @@ export async function runConfiguredCheck(
           status: 'down',
           reason: `Expected response body to exclude "${excludedText}"`,
           latencyMs,
+        }
+      }
+    }
+
+    if (expectedJsonEntries.length > 0) {
+      let parsedJson: unknown
+      try {
+        parsedJson = JSON.parse(bodyText)
+      } catch {
+        return {
+          status: 'down',
+          reason: 'Expected response body to be valid JSON',
+          latencyMs,
+        }
+      }
+
+      for (const [path, expectedValue] of expectedJsonEntries) {
+        const actualValue = resolveDotPath(parsedJson, path)
+        if (actualValue !== expectedValue) {
+          return {
+            status: 'down',
+            reason: `Expected JSON field "${path}" to equal ${JSON.stringify(expectedValue)} but received ${JSON.stringify(actualValue)}`,
+            latencyMs,
+          }
         }
       }
     }

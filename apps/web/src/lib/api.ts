@@ -17,6 +17,8 @@ export type StatusProduct = {
   description: string
   logo?: string
   icon?: string
+  accentColor?: string
+  theme?: 'auto' | 'light' | 'dark'
   navigation?: Array<{ label: string; href: string }>
 }
 

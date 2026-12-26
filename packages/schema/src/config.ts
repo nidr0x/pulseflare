@@ -9,6 +9,19 @@ export type StatusHttpExpect = {
   status?: number[]
   bodyIncludes?: string[]
   bodyExcludes?: string[]
+  headers?: Record<string, string>
+  json?: Record<string, string | number | boolean | null>
+}
+
+export type StatusDnsRecordType = 'A' | 'AAAA' | 'CNAME' | 'TXT' | 'MX' | 'NS'
+
+export type StatusDnsCheck = {
+  type: 'dns'
+  hostname: string
+  recordType?: StatusDnsRecordType
+  expectIncludes?: string[]
+  timeoutMs?: number
+  probe?: StatusProbe
 }
 
 export type StatusHttpCheck = {
@@ -29,11 +42,15 @@ export type StatusTcpCheck = {
   probe?: StatusProbe
 }
 
-export type StatusCheck = StatusHttpCheck | StatusTcpCheck
+export type StatusCheck = StatusHttpCheck | StatusTcpCheck | StatusDnsCheck
+
+export type StatusSiteTheme = 'auto' | 'light' | 'dark'
 
 export type StatusSiteBrand = {
   logo?: string
   icon?: string
+  accentColor?: string
+  theme?: StatusSiteTheme
 }
 
 export type StatusSiteNavigationItem = {
@@ -280,6 +297,27 @@ function assertStatusProbe(value: unknown, label: string): asserts value is Stat
 
 const MAX_CHECK_TIMEOUT_MS = 30_000
 
+const VALID_DNS_RECORD_TYPES = new Set<StatusDnsRecordType>(['A', 'AAAA', 'CNAME', 'TXT', 'MX', 'NS'])
+const HEX_COLOR_PATTERN = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/
+
+function assertJsonExpectRecord(
+  value: unknown,
+  label: string
+): asserts value is Record<string, string | number | boolean | null> {
+  assertRecord(value, label)
+
+  for (const [key, item] of Object.entries(value)) {
+    const valid =
+      item === null ||
+      typeof item === 'string' ||
+      typeof item === 'boolean' ||
+      (typeof item === 'number' && Number.isFinite(item))
+    if (!valid) {
+      throw new Error(`Invalid ${label} ${key}`)
+    }
+  }
+}
+
 function assertStatusCheck(value: unknown, serviceId: string, index: number): asserts value is StatusCheck {
   assertRecord(value, `service ${serviceId} check ${index}`)
 
@@ -329,6 +367,14 @@ function assertStatusCheck(value: unknown, serviceId: string, index: number): as
       if (value.expect.bodyExcludes !== undefined) {
         assertStringArray(value.expect.bodyExcludes, `service ${serviceId} check ${index} expect bodyExcludes`)
       }
+
+      if (value.expect.headers !== undefined) {
+        assertStringRecord(value.expect.headers, `service ${serviceId} check ${index} expect headers`)
+      }
+
+      if (value.expect.json !== undefined) {
+        assertJsonExpectRecord(value.expect.json, `service ${serviceId} check ${index} expect json`)
+      }
     }
 
     return
@@ -336,6 +382,22 @@ function assertStatusCheck(value: unknown, serviceId: string, index: number): as
 
   if (value.type === 'tcp') {
     assertTcpTarget(value.target, `service ${serviceId} check ${index} target`)
+    return
+  }
+
+  if (value.type === 'dns') {
+    assertNonEmptyString(value.hostname, `service ${serviceId} check ${index} hostname`)
+
+    if (value.recordType !== undefined) {
+      if (typeof value.recordType !== 'string' || !VALID_DNS_RECORD_TYPES.has(value.recordType as StatusDnsRecordType)) {
+        throw new Error(`Invalid service ${serviceId} check ${index} recordType`)
+      }
+    }
+
+    if (value.expectIncludes !== undefined) {
+      assertStringArray(value.expectIncludes, `service ${serviceId} check ${index} expectIncludes`)
+    }
+
     return
   }
 
@@ -546,6 +608,16 @@ export function parseStatusConfig(config: unknown): StatusConfig {
 
     if (brand.icon !== undefined) {
       assertNonEmptyString(brand.icon, 'site brand icon')
+    }
+
+    if (brand.accentColor !== undefined) {
+      if (typeof brand.accentColor !== 'string' || !HEX_COLOR_PATTERN.test(brand.accentColor)) {
+        throw new Error('Invalid site brand accentColor')
+      }
+    }
+
+    if (brand.theme !== undefined && brand.theme !== 'auto' && brand.theme !== 'light' && brand.theme !== 'dark') {
+      throw new Error('Invalid site brand theme')
     }
   }
 

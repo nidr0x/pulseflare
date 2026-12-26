@@ -12,10 +12,14 @@ Pulseflare stays small: config in code, status data in D1, and deployment throug
 - Add scheduler run leases and a health endpoint.
 - Add remote region and proxy probe execution.
 - Add native notification provider integrations (Discord, Slack, Telegram, ntfy) with minimum impact filtering.
+- Add DNS checks via DoH and HTTP header / JSON field assertions.
+- Add global SVG status badge (`/api/public/badge.svg`), `/api/health` diagnostics, and `POST /api/install/test-notification`.
+- Add `site.brand.accentColor`, `site.brand.theme`, and footer links to the Atom feed and global badge.
+- Add reference remote probe Worker in `examples/remote-probe/`.
 
 ## Near term
 
-- Improve first-deployment errors and migration diagnostics.
+- Expand service detail view (`/services/:id`) with per-service incidents and copyable badge snippets.
 
 ## Later
 

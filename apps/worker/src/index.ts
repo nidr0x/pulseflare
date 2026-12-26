@@ -1,4 +1,4 @@
-import { handleBootstrapInstall } from './routes/bootstrap'
+import { handleBootstrapInstall, handleTestNotification } from './routes/bootstrap'
 import { getWorkerAssets } from './config'
 import { getObservabilityError, emitObservabilityEvent } from './observability'
 import { withSecurityHeaders } from './security'
@@ -12,6 +12,7 @@ import {
 import {
   handlePublicBadge,
   handlePublicFeed,
+  handlePublicGlobalBadge,
   handlePublicIncidents,
   handlePublicMaintenance,
   handlePublicServices,
@@ -32,6 +33,7 @@ const PUBLIC_ROUTES = new Map<string, PublicRoute>([
   ['/api/public/incidents', { handler: handlePublicIncidents, cache: true }],
   ['/api/public/maintenance', { handler: handlePublicMaintenance, cache: true }],
   ['/api/public/feed.xml', { handler: handlePublicFeed, cache: true }],
+  ['/api/public/badge.svg', { handler: handlePublicGlobalBadge, cache: true }],
   ['/api/health', { handler: handleHealth, cache: false }],
 ])
 
@@ -90,6 +92,14 @@ async function handleApiRequest(
     }
 
     return bootstrapResponse
+  }
+
+  if (pathname === '/api/install/test-notification') {
+    if (request.method !== 'POST') {
+      return methodNotAllowed('POST')
+    }
+
+    return handleTestNotification(request, env)
   }
 
   const route = resolvePublicRoute(pathname)

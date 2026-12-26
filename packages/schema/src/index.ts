@@ -1,5 +1,7 @@
 export type {
   StatusCheck,
+  StatusDnsCheck,
+  StatusDnsRecordType,
   StatusConfig,
   StatusDiscordNotificationProvider,
   StatusHttpCheck,

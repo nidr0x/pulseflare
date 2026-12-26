@@ -546,4 +546,122 @@ describe('status config', () => {
       ).toThrow(/invalid service api degraded threshold/i)
     }
   })
+
+  it('validates http expect headers and json assertions', () => {
+    const parsed = parseStatusConfig({
+      site: { name: 'Acme Status' },
+      services: [
+        {
+          id: 'api',
+          name: 'API',
+          checks: [
+            {
+              type: 'http',
+              url: 'https://a.dev/health',
+              expect: {
+                headers: { 'content-type': 'application/json' },
+                json: { status: 'ok', version: 2, healthy: true, error: null },
+              },
+            },
+          ],
+        },
+      ],
+      notifications: { providers: [] },
+      maintenances: [],
+    })
+
+    expect(parsed.services[0]?.checks[0]).toMatchObject({
+      type: 'http',
+      expect: {
+        headers: { 'content-type': 'application/json' },
+        json: { status: 'ok', version: 2, healthy: true, error: null },
+      },
+    })
+
+    expect(() =>
+      parseStatusConfig({
+        site: { name: 'Acme Status' },
+        services: [
+          {
+            id: 'api',
+            name: 'API',
+            checks: [
+              {
+                type: 'http',
+                url: 'https://a.dev/health',
+                expect: { json: { nested: { bad: true } } },
+              },
+            ],
+          },
+        ],
+        notifications: { providers: [] },
+        maintenances: [],
+      })
+    ).toThrow(/invalid service api check 0 expect json nested/i)
+  })
+
+  it('validates dns checks and site brand accentColor and theme', () => {
+    const parsed = parseStatusConfig({
+      site: {
+        name: 'Acme Status',
+        brand: { accentColor: '#2563eb', theme: 'dark' },
+      },
+      services: [
+        {
+          id: 'dns-root',
+          name: 'DNS',
+          checks: [
+            {
+              type: 'dns',
+              hostname: 'example.com',
+              recordType: 'A',
+              expectIncludes: ['93.184.216.34'],
+            },
+          ],
+        },
+      ],
+      notifications: { providers: [] },
+      maintenances: [],
+    })
+
+    expect(parsed.site.brand).toMatchObject({ accentColor: '#2563eb', theme: 'dark' })
+    expect(parsed.services[0]?.checks[0]).toMatchObject({
+      type: 'dns',
+      hostname: 'example.com',
+      recordType: 'A',
+    })
+
+    expect(() =>
+      parseStatusConfig({
+        site: { name: 'Acme Status', brand: { accentColor: 'blue' } },
+        services: [{ id: 'api', name: 'API', checks: [{ type: 'http', url: 'https://a.dev' }] }],
+        notifications: { providers: [] },
+        maintenances: [],
+      })
+    ).toThrow(/invalid site brand accentColor/i)
+
+    expect(() =>
+      parseStatusConfig({
+        site: { name: 'Acme Status', brand: { theme: 'solarized' } },
+        services: [{ id: 'api', name: 'API', checks: [{ type: 'http', url: 'https://a.dev' }] }],
+        notifications: { providers: [] },
+        maintenances: [],
+      })
+    ).toThrow(/invalid site brand theme/i)
+
+    expect(() =>
+      parseStatusConfig({
+        site: { name: 'Acme Status' },
+        services: [
+          {
+            id: 'dns-bad',
+            name: 'DNS',
+            checks: [{ type: 'dns', hostname: 'example.com', recordType: 'SRV' }],
+          },
+        ],
+        notifications: { providers: [] },
+        maintenances: [],
+      })
+    ).toThrow(/invalid service dns-bad check 0 recordType/i)
+  })
 })
