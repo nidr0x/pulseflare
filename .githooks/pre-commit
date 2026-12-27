@@ -1,0 +1,17 @@
+#!/bin/sh
+set -eu
+
+staged_files=$(git diff --cached --name-only --diff-filter=ACMR)
+if [ -z "$staged_files" ]; then
+  exit 0
+fi
+
+if printf '%s\n' "$staged_files" | grep -Eq '^(config/|packages/schema/)'; then
+  echo "pre-commit: running npm run check:config"
+  npm run check:config
+fi
+
+if printf '%s\n' "$staged_files" | grep -Eq '(\.tsx?$|tsconfig\.json$)'; then
+  echo "pre-commit: running npm run typecheck"
+  npm run typecheck
+fi

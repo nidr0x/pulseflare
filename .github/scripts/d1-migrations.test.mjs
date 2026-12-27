@@ -45,7 +45,9 @@ function runWrangler(scenario, args) {
     encoding: 'utf8',
     env: {
       ...process.env,
+      CI: 'true',
       WRANGLER_LOG_PATH: join(scenario.root, 'wrangler.log'),
+      WRANGLER_SEND_METRICS: 'false',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   })

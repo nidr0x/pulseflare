@@ -4,9 +4,9 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev --config wrangler.toml",
-    "build": "tsc --build tsconfig.json --force --pretty false",
-    "test": "vitest run",
-    "lint": "tsc --build tsconfig.json --force --pretty false"
+    "build": "tsc --build tsconfig.json --pretty false",
+    "test": "vitest run --sequence.shuffle",
+    "lint": "tsc --build tsconfig.json --pretty false"
   },
   "dependencies": {
     "@pulseflare/schema": "file:../../packages/schema"

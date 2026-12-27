@@ -7,9 +7,7 @@
 
 ## Verification
 
-- [ ] `npm run test`
-- [ ] `npm run build`
-- [ ] `npm run lint`
+- [ ] `npm run verify`
 - [ ] `git diff --check`
 
 ## Deployment impact

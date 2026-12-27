@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+
+echo "pre-push: running npm run verify -- --unit-only"
+npm run verify -- --unit-only
+echo "pre-push: note: run 'npm run verify' to include the D1 integration suite."
