@@ -45,4 +45,33 @@ describe('inspectStatusConfig', () => {
   it('rejects invalid config', () => {
     assert.throws(() => inspectStatusConfig({ site: { name: '' }, services: [], notifications: { providers: [] }, maintenances: [] }), /invalid site name/i)
   })
+
+  it('warns when checks and providers approach the free subrequest limit or interval exceeds staleAfterMinutes', () => {
+    const checks = Array.from({ length: 40 }, (_, index) => ({
+      type: 'http',
+      url: `https://svc-${index}.example.com`,
+    }))
+    const summary = inspectStatusConfig({
+      site: { name: 'Large Status' },
+      staleAfterMinutes: 5,
+      services: [
+        {
+          id: 'bulk',
+          name: 'Bulk',
+          intervalMinutes: 10,
+          checks,
+        },
+      ],
+      notifications: {
+        providers: [{ id: 'ops', type: 'webhook', url: 'https://hooks.example.com' }],
+      },
+      maintenances: [],
+    })
+
+    assert.equal(summary.totalChecks, 40)
+    assert.equal(summary.totalProviders, 1)
+    assert.equal(summary.warnings.length, 2)
+    assert.match(summary.warnings[0], /intervalMinutes=10 >= staleAfterMinutes=5/)
+    assert.match(summary.warnings[1], /50 subrequests/)
+  })
 })

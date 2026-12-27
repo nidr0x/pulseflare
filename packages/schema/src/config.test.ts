@@ -547,6 +547,58 @@ describe('status config', () => {
     }
   })
 
+  it('validates service intervalMinutes and http check redirect mode', () => {
+    const parsed = parseStatusConfig({
+      site: { name: 'Acme Status' },
+      services: [
+        {
+          id: 'api',
+          name: 'API',
+          intervalMinutes: 5,
+          checks: [{ type: 'http', url: 'https://a.dev', redirect: 'manual' }],
+        },
+      ],
+      notifications: { providers: [] },
+      maintenances: [],
+    })
+
+    expect(parsed.services[0]?.intervalMinutes).toBe(5)
+    expect(parsed.services[0]?.checks[0]).toMatchObject({ type: 'http', redirect: 'manual' })
+
+    for (const intervalMinutes of [0, -1, 1.5]) {
+      expect(() =>
+        parseStatusConfig({
+          site: { name: 'Acme Status' },
+          services: [
+            {
+              id: 'api',
+              name: 'API',
+              intervalMinutes,
+              checks: [{ type: 'http', url: 'https://a.dev' }],
+            },
+          ],
+          notifications: { providers: [] },
+          maintenances: [],
+        })
+      ).toThrow(/invalid service api interval minutes/i)
+    }
+
+    expect(() =>
+      parseStatusConfig({
+        site: { name: 'Acme Status' },
+        services: [
+          {
+            id: 'api',
+            name: 'API',
+            checks: [{ type: 'http', url: 'https://a.dev', redirect: 'error' }],
+          },
+        ],
+        notifications: { providers: [] },
+        maintenances: [],
+      })
+    ).toThrow(/invalid service api check 0 redirect/i)
+  })
+
   it('validates http expect headers and json assertions', () => {
     const parsed = parseStatusConfig({
       site: { name: 'Acme Status' },

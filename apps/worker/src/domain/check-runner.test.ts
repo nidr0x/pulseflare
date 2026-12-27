@@ -30,6 +30,28 @@ describe('runConfiguredCheck', () => {
     expect(fetcher).toHaveBeenCalledTimes(1)
   })
 
+  it('forwards manual redirect mode so 302 responses can be asserted', async () => {
+    const fetcher = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      expect(init?.redirect).toBe('manual')
+      return new Response(null, { status: 302, headers: { location: 'https://login.example.com' } })
+    }) as typeof fetch
+
+    await expect(
+      runConfiguredCheck(
+        {
+          type: 'http',
+          url: 'https://app.example.com/',
+          redirect: 'manual',
+          expect: { status: [302] },
+        },
+        fetcher
+      )
+    ).resolves.toMatchObject({
+      status: 'up',
+      reason: 'GET https://app.example.com/ -> 302',
+    })
+  })
+
   it('marks an HTTP check as down when the status code is unexpected', async () => {
     const fetcher = vi.fn(async () => new Response('ok', { status: 503 }))
 

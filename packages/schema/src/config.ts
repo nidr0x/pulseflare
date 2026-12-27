@@ -30,6 +30,7 @@ export type StatusHttpCheck = {
   method?: string
   headers?: Record<string, string>
   body?: string
+  redirect?: 'follow' | 'manual'
   timeoutMs?: number
   expect?: StatusHttpExpect
   probe?: StatusProbe
@@ -75,6 +76,7 @@ export type StatusService = {
   failureThreshold?: number
   recoveryThreshold?: number
   degradedThresholdMs?: number
+  intervalMinutes?: number
   checks: StatusCheck[]
 }
 
@@ -341,6 +343,10 @@ function assertStatusCheck(value: unknown, serviceId: string, index: number): as
 
     if (value.method !== undefined) {
       assertNonEmptyString(value.method, `service ${serviceId} check ${index} method`)
+    }
+
+    if (value.redirect !== undefined && value.redirect !== 'follow' && value.redirect !== 'manual') {
+      throw new Error(`Invalid service ${serviceId} check ${index} redirect`)
     }
 
     if (value.body !== undefined) {
@@ -671,6 +677,10 @@ export function parseStatusConfig(config: unknown): StatusConfig {
 
     if (service.degradedThresholdMs !== undefined) {
       assertPositiveInteger(service.degradedThresholdMs, `service ${service.id} degraded threshold`)
+    }
+
+    if (service.intervalMinutes !== undefined) {
+      assertPositiveInteger(service.intervalMinutes, `service ${service.id} interval minutes`)
     }
 
     if (!Array.isArray(service.checks) || service.checks.length === 0) {
