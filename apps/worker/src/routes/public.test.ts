@@ -917,6 +917,54 @@ describe('latency degraded threshold, Atom feed, and SVG badges', () => {
     expect(response.status).toBe(200)
     expect(payload.summary.status).toBe('degraded')
     expect(payload.services[0]?.status).toBe('degraded')
+
+    const summaryResponse = await worker.fetch(
+      new Request('https://example.com/api/public/summary'),
+      {
+        STATUS_CONFIG: {
+          site: { name: 'Pulseflare' },
+          services: [
+            {
+              id: 'api',
+              name: 'API',
+              degradedThresholdMs: 500,
+              checks: [{ type: 'http', url: 'https://api.example.com' }],
+            },
+          ],
+          notifications: { providers: [] },
+          maintenances: [],
+        },
+        PULSEFLARE_D1: database,
+      } as never,
+      {} as ExecutionContext
+    )
+    const summaryPayload = (await summaryResponse.json()) as { status: string }
+    expect(summaryResponse.status).toBe(200)
+    expect(summaryPayload.status).toBe('degraded')
+
+    const badgeResponse = await worker.fetch(
+      new Request('https://example.com/api/public/badge.svg'),
+      {
+        STATUS_CONFIG: {
+          site: { name: 'Pulseflare' },
+          services: [
+            {
+              id: 'api',
+              name: 'API',
+              degradedThresholdMs: 500,
+              checks: [{ type: 'http', url: 'https://api.example.com' }],
+            },
+          ],
+          notifications: { providers: [] },
+          maintenances: [],
+        },
+        PULSEFLARE_D1: database,
+      } as never,
+      {} as ExecutionContext
+    )
+    const badgeSvg = await badgeResponse.text()
+    expect(badgeResponse.status).toBe(200)
+    expect(badgeSvg).toContain('degraded')
   })
 
   it('serves an Atom feed of incidents and maintenance with XML escaping', async () => {

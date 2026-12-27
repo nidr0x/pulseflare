@@ -118,11 +118,46 @@ function buildSummaryPayload(
   }
 }
 
+async function buildResolvedSummary(
+  env: unknown,
+  config: StatusConfig,
+  now: Date
+) {
+  const database = getWorkerDatabase(env)
+
+  if (!database) {
+    return buildSummaryPayload(config, new Map(), now)
+  }
+
+  const statuses = await getRuntimeServiceStatuses(env)
+  const hasDegradedThreshold = config.services.some(
+    (service) => service.degradedThresholdMs !== undefined
+  )
+
+  if (!hasDegradedThreshold) {
+    return buildSummaryPayload(config, statuses, now)
+  }
+
+  const resolved = await resolveFreshMaterializedServices(database, config, now, statuses)
+  const services = resolved
+    ? resolved.services
+    : await buildRuntimeServicesPayload(config, database, now, statuses)
+  const summaryStatuses = resolved ? resolved.statuses : statuses
+  const degradedCount = countDegradedServices(services)
+
+  return buildSummaryPayload(config, summaryStatuses, now, degradedCount)
+}
+
+function countDegradedServices(services: unknown[]): number {
+  return services.filter(
+    (entry) => entry && typeof entry === 'object' && (entry as { status?: unknown }).status === 'degraded'
+  ).length
+}
+
 export async function handlePublicSummary(env: unknown, now = new Date()): Promise<Response> {
   const config = getRuntimeConfig(env)
-  const statuses = await getRuntimeServiceStatuses(env)
 
-  return publicJson(buildSummaryPayload(config, statuses, now))
+  return publicJson(await buildResolvedSummary(env, config, now))
 }
 
 function mapServiceState(status: PublicServiceStatusRecord['status'] | undefined): ServiceState {
@@ -524,9 +559,7 @@ export async function handlePublicSnapshot(env: unknown, now = new Date()): Prom
     ? resolved.services
     : await buildRuntimeServicesPayload(config, database, now, statuses)
   const summaryStatuses = resolved ? resolved.statuses : statuses
-  const degradedCount = services.filter(
-    (entry) => entry && typeof entry === 'object' && (entry as { status?: unknown }).status === 'degraded'
-  ).length
+  const degradedCount = countDegradedServices(services)
 
   return publicJson({
     product: buildPublicProduct(config),
@@ -711,8 +744,7 @@ function renderStatusBadgeSvg(label: string, state: ServiceState): string {
 
 export async function handlePublicGlobalBadge(env: unknown, now = new Date()): Promise<Response> {
   const config = getRuntimeConfig(env)
-  const statuses = await getRuntimeServiceStatuses(env)
-  const summary = buildSummaryPayload(config, statuses, now)
+  const summary = await buildResolvedSummary(env, config, now)
   const svg = renderStatusBadgeSvg(config.site.name, summary.status)
 
   return new Response(svg, {

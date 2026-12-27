@@ -454,6 +454,7 @@ describe('worker routing', () => {
         'https://example.com/api/public/incidents',
         'https://example.com/api/public/maintenance',
         'https://example.com/api/public/feed.xml',
+        'https://example.com/api/public/badge.svg',
       ])
     )
     await expect(cache.match(new Request('https://example.com/api/public/summary'))).resolves.toBeUndefined()
