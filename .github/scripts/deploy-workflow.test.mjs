@@ -17,13 +17,29 @@ describe('deploy workflow', () => {
     assert.match(condition, /vars\.PULSEFLARE_ENABLE_DEPLOY == 'true'/)
   })
 
-  it('runs check:config during verify', () => {
+  it('runs unified verify command with blobless checkout and timeout', () => {
     const workflow = readFileSync(WORKFLOW_PATH, 'utf8')
     const verifyJob = workflow.slice(workflow.indexOf('  verify:'), workflow.indexOf('  deploy:'))
-    assert.match(verifyJob, /npm run check:config/)
+    assert.match(verifyJob, /timeout-minutes:\s*\d+/)
+    assert.match(verifyJob, /filter:\s*blob:none/)
+    assert.match(verifyJob, /run:\s*npm run verify\b/)
   })
 
-  it('queues overlapping deploys with a ref-scoped concurrency group', () => {
+  it('restores cache on PRs and populates cache only outside PRs', () => {
+    const workflow = readFileSync(WORKFLOW_PATH, 'utf8')
+    const verifyJob = workflow.slice(workflow.indexOf('  verify:'), workflow.indexOf('  deploy:'))
+
+    assert.match(
+      verifyJob,
+      /if:\s*github\.event_name == 'pull_request'\s*\n\s*uses:\s*actions\/cache\/restore@v4/
+    )
+    assert.match(
+      verifyJob,
+      /if:\s*github\.event_name != 'pull_request'\s*\n\s*uses:\s*actions\/cache@v4/
+    )
+  })
+
+  it('cancels stale pull request runs while queueing deploys sequentially', () => {
     const workflow = readFileSync(WORKFLOW_PATH, 'utf8')
     const lines = workflow.split('\n')
 
@@ -37,7 +53,7 @@ describe('deploy workflow', () => {
 
     const body = lines.slice(concurrencyIndex + 1, concurrencyIndex + 4)
     assert.equal(body[0], '  group: deploy-${{ github.ref }}')
-    assert.equal(body[1], '  cancel-in-progress: false')
+    assert.equal(body[1], "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}")
 
     assert.ok(
       lines.every((line) => !line.includes('cancel-in-progress: true')),
@@ -45,12 +61,16 @@ describe('deploy workflow', () => {
     )
   })
 
-  it('builds web assets in the deploy job after installing dependencies', () => {
+  it('builds web assets once in verify and promotes them to deploy', () => {
     const workflow = readFileSync(WORKFLOW_PATH, 'utf8')
+    const verifyJob = workflow.slice(workflow.indexOf('  verify:'), workflow.indexOf('  deploy:'))
     const lines = workflow.split('\n')
     const deployJobIndex = lines.findIndex((line) => line === '  deploy:')
 
     assert.ok(deployJobIndex >= 0, 'deploy job is required')
+    assert.match(verifyJob, /uses:\s*actions\/upload-artifact@v4/)
+    assert.match(verifyJob, /name:\s*pulseflare-web-dist/)
+    assert.match(verifyJob, /path:\s*apps\/web\/dist/)
 
     const nextJobIndex = lines.findIndex(
       (line, index) => index > deployJobIndex && /^  [A-Za-z0-9_-]+:$/.test(line)
@@ -59,16 +79,23 @@ describe('deploy workflow', () => {
       deployJobIndex + 1,
       nextJobIndex < 0 ? lines.length : nextJobIndex
     )
-    const installIndex = deployJobLines.findIndex((line) => line.trim() === 'run: npm ci')
-    const webBuildIndex = deployJobLines.findIndex(
-      (line) => line.trim() === 'run: npm run build --workspace @pulseflare/web'
+    const deployJobText = deployJobLines.join('\n')
+    const downloadIndex = deployJobLines.findIndex(
+      (line) => line.trim() === 'uses: actions/download-artifact@v4'
     )
     const workerDeployIndex = deployJobLines.findIndex(
       (line) => line.trim() === 'run: npx wrangler deploy --config apps/worker/wrangler.deploy.toml'
     )
 
-    assert.ok(installIndex >= 0, 'deploy job must install dependencies')
-    assert.ok(webBuildIndex > installIndex, 'web assets must build after dependency installation')
-    assert.ok(workerDeployIndex > webBuildIndex, 'web assets must build before deploying the Worker')
+    assert.match(deployJobText, /timeout-minutes:\s*\d+/)
+    assert.match(deployJobText, /filter:\s*blob:none/)
+    assert.match(deployJobText, /name:\s*pulseflare-web-dist/)
+    assert.equal(
+      deployJobText.includes('npm run build --workspace @pulseflare/web'),
+      false,
+      'deploy job must promote the built web artifact instead of rebuilding'
+    )
+    assert.ok(downloadIndex >= 0, 'deploy job must download web assets artifact')
+    assert.ok(workerDeployIndex > downloadIndex, 'web assets must download before deploying the Worker')
   })
 })

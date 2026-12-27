@@ -8,41 +8,93 @@ on:
       - master
   workflow_dispatch:
 
-# Deploys mutate shared Cloudflare resources (Worker, D1, secrets); run them
-# sequentially per ref instead of letting overlapping pushes interleave.
+# Cancel stale PR checks while keeping deploys on main/master sequential per
+# ref so overlapping pushes never interleave shared Cloudflare mutations.
 concurrency:
   group: deploy-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          filter: blob:none
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
+
+      - name: Restore npm cache (PR)
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-node22-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            npm-${{ runner.os }}-node22-
+
+      - name: Cache npm (main)
+        if: github.event_name != 'pull_request'
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-node22-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            npm-${{ runner.os }}-node22-
+
+      - name: Restore TypeScript build cache (PR)
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            **/*.tsbuildinfo
+            apps/worker/dist
+            packages/schema/dist
+            config/dist
+          key: tsbuild-${{ runner.os }}-node22-${{ hashFiles('package-lock.json', '**/tsconfig.json') }}-${{ github.sha }}
+          restore-keys: |
+            tsbuild-${{ runner.os }}-node22-${{ hashFiles('package-lock.json', '**/tsconfig.json') }}-
+
+      - name: Cache TypeScript build (main)
+        if: github.event_name != 'pull_request'
+        uses: actions/cache@v4
+        with:
+          path: |
+            **/*.tsbuildinfo
+            apps/worker/dist
+            packages/schema/dist
+            config/dist
+          key: tsbuild-${{ runner.os }}-node22-${{ hashFiles('package-lock.json', '**/tsconfig.json') }}-${{ github.sha }}
+          restore-keys: |
+            tsbuild-${{ runner.os }}-node22-${{ hashFiles('package-lock.json', '**/tsconfig.json') }}-
 
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --prefer-offline --no-audit --no-fund
 
       - name: Verify project
-        run: |
-          npm run check:config
-          npm run test
-          npm run build
-          npm run lint
+        run: npm run verify
+
+      - name: Upload web assets
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master') && vars.PULSEFLARE_ENABLE_DEPLOY == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: pulseflare-web-dist
+          path: apps/web/dist
+          retention-days: 1
+          if-no-files-found: error
 
   deploy:
     needs: verify
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master') && vars.PULSEFLARE_ENABLE_DEPLOY == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
     env:
@@ -58,18 +110,30 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          filter: blob:none
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
+
+      - name: Restore npm cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-node22-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            npm-${{ runner.os }}-node22-
 
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --prefer-offline --no-audit --no-fund
 
-      - name: Build web assets
-        run: npm run build --workspace @pulseflare/web
+      - name: Download web assets
+        uses: actions/download-artifact@v4
+        with:
+          name: pulseflare-web-dist
+          path: apps/web/dist
 
       - name: Validate Cloudflare credentials
         run: |
