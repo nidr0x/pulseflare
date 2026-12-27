@@ -19,6 +19,7 @@ import { formatHistoryDate, formatShortDate, formatTimestamp } from './lib/forma
 import { scheduleUtcDayChange } from './lib/utc-day'
 import { HomePage } from './routes/HomePage'
 import { IncidentsPage } from './routes/IncidentsPage'
+import { ServiceDetailPage } from './routes/ServiceDetailPage'
 
 afterEach(() => vi.useRealTimers())
 
@@ -217,6 +218,7 @@ describe('App', () => {
   it('maps supported and unsupported paths into app routes', () => {
     expect(resolveRoutePath('/')).toBe('/')
     expect(resolveRoutePath('/incidents')).toBe('/incidents')
+    expect(resolveRoutePath('/services/api')).toBe('/services/api')
     expect(resolveRoutePath('/something-else')).toBe('/')
   })
 
@@ -559,5 +561,68 @@ describe('App', () => {
 
     expect(html).toContain('aria-label="Inspect Friday, 24 April 2026: Operational"')
     expect(html).toContain('aria-pressed="false"')
+  })
+
+  it('renders a service detail view with filtered incidents and copyable badge snippets', () => {
+    const html = renderToStaticMarkup(
+      <ServiceDetailPage
+        serviceId="api"
+        snapshot={{
+          ...EMPTY_STATUS_SNAPSHOT,
+          services: [
+            {
+              id: 'api',
+              name: 'Core API',
+              group: 'Platform',
+              status: 'operational',
+              uptimePercentage: 99.9,
+              latencyMs: 42,
+              history: ['up'],
+              historyDays: ['2026-04-25'],
+              locations: [{ label: 'iad', uptimePercentage: 99.9, history: ['up'], latencyMs: 42 }],
+              notes: 'Last checked 2026-04-25T08:00:00.000Z',
+            },
+          ],
+          incidents: [
+            {
+              id: 'inc-api',
+              title: 'Core API incident',
+              status: 'resolved',
+              impact: 'minor',
+              startedAt: '2026-04-24T08:00:00.000Z',
+              resolvedAt: '2026-04-24T08:10:00.000Z',
+              summary: 'Core API has recovered.',
+              services: ['api'],
+            },
+            {
+              id: 'inc-other',
+              title: 'Other service incident',
+              status: 'open',
+              impact: 'major',
+              startedAt: '2026-04-25T08:00:00.000Z',
+              summary: 'Unrelated outage.',
+              services: ['worker'],
+            },
+          ],
+        }}
+      />
+    )
+
+    expect(html).toContain('Back to all services')
+    expect(html).toContain('Core API')
+    expect(html).toContain('/api/public/badge/api.svg')
+    expect(html).toContain('[![Core API status]')
+    expect(html).toContain('&lt;img src=&quot;/api/public/badge/api.svg&quot;')
+    expect(html).toContain('Core API incident')
+    expect(html).not.toContain('Other service incident')
+  })
+
+  it('renders a not-found state for an unknown service id', () => {
+    const html = renderToStaticMarkup(
+      <ServiceDetailPage loadState="ready" serviceId="missing" snapshot={EMPTY_STATUS_SNAPSHOT} />
+    )
+
+    expect(html).toContain('Service not found')
+    expect(html).toContain('No configured service matches &quot;missing&quot;.')
   })
 })
