@@ -14,7 +14,6 @@ import {
 } from '../repositories/d1'
 
 type ServiceState = 'operational' | 'degraded' | 'outage' | 'unknown'
-type WindowState = 'up' | 'degraded' | 'down' | 'unknown'
 type PublicMaintenanceStatus = 'scheduled' | 'in_progress' | 'completed'
 type PublicSummaryStatus = 'operational' | 'degraded' | 'unknown'
 type PublicProductPayload = {

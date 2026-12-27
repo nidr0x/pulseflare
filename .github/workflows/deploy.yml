@@ -172,6 +172,7 @@ jobs:
         run: npx wrangler d1 migrations apply ${{ steps.resources.outputs.database_name }} --remote --config apps/worker/wrangler.deploy.toml
 
       - name: Deploy Worker
+        id: deploy_worker
         run: npx wrangler deploy --config apps/worker/wrangler.deploy.toml
 
       - name: Configure bootstrap secret
@@ -184,3 +185,7 @@ jobs:
 
       - name: Verify live deployment
         run: node .github/scripts/smoke-test.mjs
+
+      - name: Roll back Worker on failed verification
+        if: failure() && steps.deploy_worker.outcome == 'success'
+        run: npx wrangler rollback --yes --config apps/worker/wrangler.deploy.toml

@@ -366,7 +366,7 @@ describe('worker routing', () => {
 
                 return null
               },
-              bind(...args: unknown[]) {
+              bind(..._args: unknown[]) {
                 return {
                   async run() {
                     return undefined

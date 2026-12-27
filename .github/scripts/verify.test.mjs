@@ -11,6 +11,7 @@ describe('verify runner', () => {
 
     assert.deepEqual(names, [
       'check:config',
+      'lint',
       'typecheck',
       'build:web',
       'test:schema',
@@ -25,6 +26,7 @@ describe('verify runner', () => {
     const names = getChecks({ includeIntegration: false }).map((check) => check.name)
 
     assert.ok(names.includes('check:config'))
+    assert.ok(names.includes('lint'))
     assert.ok(names.includes('typecheck'))
     assert.ok(names.includes('build:web'))
     assert.ok(names.includes('test:schema'))
@@ -81,7 +83,7 @@ describe('verify runner', () => {
       })
 
       assert.equal(result.ok, false)
-      assert.equal(started.length, 7)
+      assert.equal(started.length, 8)
       assert.match(stderrChunks.join(''), /FAILED: test:web/)
       assert.match(stderrChunks.join(''), /web test stderr/)
       assert.match(stdoutChunks.join(''), /Total wall-clock time:/)
