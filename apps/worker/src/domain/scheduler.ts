@@ -320,7 +320,9 @@ async function runConfiguredChecksConcurrently(
   onCheckFinished?: () => Promise<void>,
   logger: ObservabilityLogger = console
 ): Promise<Array<{ service: StatusService; result: ServiceCheckSummary }>> {
-  const checkResults = services.map((service) => new Array<CheckRunResult>(service.checks.length))
+  const checkResults = services.map((service) =>
+    Array.from<CheckRunResult>({ length: service.checks.length })
+  )
   const tasks = services.flatMap((service, serviceIndex) =>
     service.checks.map((check, checkIndex) => ({ service, serviceIndex, check, checkIndex }))
   )

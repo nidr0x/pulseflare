@@ -98,4 +98,20 @@ describe('deploy workflow', () => {
     assert.ok(downloadIndex >= 0, 'deploy job must download web assets artifact')
     assert.ok(workerDeployIndex > downloadIndex, 'web assets must download before deploying the Worker')
   })
+
+  it('rolls back the Worker when post-deploy verification fails', () => {
+    const workflow = readFileSync(WORKFLOW_PATH, 'utf8')
+    const deployJob = workflow.slice(workflow.indexOf('  deploy:'))
+    const verifyStepIndex = deployJob.indexOf('- name: Verify live deployment')
+    const rollbackStepIndex = deployJob.indexOf('- name: Roll back Worker on failed verification')
+
+    assert.match(deployJob, /id:\s*deploy_worker/)
+    assert.ok(rollbackStepIndex > verifyStepIndex, 'rollback step must follow smoke test verification')
+    const rollbackStep = deployJob.slice(rollbackStepIndex)
+    assert.match(rollbackStep, /if:\s*failure\(\) && steps\.deploy_worker\.outcome == 'success'/)
+    assert.match(
+      rollbackStep,
+      /run:\s*npx wrangler rollback --yes --config apps\/worker\/wrangler\.deploy\.toml/
+    )
+  })
 })

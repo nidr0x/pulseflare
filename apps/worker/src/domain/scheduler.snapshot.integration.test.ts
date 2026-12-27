@@ -225,7 +225,7 @@ describe('Public snapshot serving materialized data (real migrations)', () => {
   })
 
   it('falls back to live computation when config services drift beyond the materialized payload', async () => {
-    const { database, raw, checkedAt } = await seedMaterializedRun(false)
+    const { database } = await seedMaterializedRun(false)
     const driftedServices: StatusConfig['services'] = [
       apiService(),
       { id: 'blog', name: 'Blog', checks: [{ type: 'http', url: 'https://blog.example.com' }] },

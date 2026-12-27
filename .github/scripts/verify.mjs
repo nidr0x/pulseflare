@@ -22,6 +22,12 @@ export function getChecks({ includeIntegration = true } = {}) {
       budgetMs: 5_000,
     },
     {
+      name: 'lint',
+      command: 'npx',
+      args: ['oxlint', 'apps', 'packages', 'config', '.github/scripts'],
+      budgetMs: 10_000,
+    },
+    {
       name: 'typecheck',
       command: 'npx',
       args: ['tsc', '-b', 'tsconfig.json', '--pretty', 'false'],
