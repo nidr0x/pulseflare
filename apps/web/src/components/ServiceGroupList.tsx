@@ -7,6 +7,7 @@ import { scheduleUtcDayChange } from '../lib/utc-day'
 type ServiceGroupListProps = {
   services: ServiceRecord[]
   loadState?: SnapshotLoadState
+  onSelectService?: (serviceId: string) => void
 }
 
 function areServiceRecordsEqual(left: ServiceRecord, right: ServiceRecord): boolean {
@@ -50,7 +51,7 @@ function areServiceGroupListPropsEqual(previous: ServiceGroupListProps, next: Se
   return previous.services.length > 0 || previous.loadState === next.loadState
 }
 
-function formatState(state: ServiceRecord['status']): string {
+export function formatState(state: ServiceRecord['status']): string {
   return state === 'operational'
     ? 'Operational'
     : state === 'degraded'
@@ -60,11 +61,11 @@ function formatState(state: ServiceRecord['status']): string {
         : 'Outage'
 }
 
-function formatUptime(value: number): string {
+export function formatUptime(value: number): string {
   return `${value.toFixed(2)}%`
 }
 
-function formatWindowState(value: UptimeWindowState): string {
+export function formatWindowState(value: UptimeWindowState): string {
   return value === 'up' ? 'up' : value === 'degraded' ? 'degraded' : value === 'unknown' ? 'unknown' : 'down'
 }
 
@@ -72,7 +73,7 @@ function formatWindowLabel(value: UptimeWindowState): string {
   return value === 'up' ? 'Operational' : value === 'degraded' ? 'Degraded' : value === 'down' ? 'Outage' : 'No data'
 }
 
-function formatRegionalChecksLabel(day: string | undefined, today: string): string {
+export function formatRegionalChecksLabel(day: string | undefined, today: string): string {
   if (!day) return 'Regional checks (UTC)'
   return day === today
     ? 'Regional checks today (UTC)'
@@ -89,7 +90,7 @@ function summarizeHistory(history: UptimeWindowState[]): Record<UptimeWindowStat
   )
 }
 
-function ServiceUptimeChart({ service }: { service: ServiceRecord }) {
+export function ServiceUptimeChart({ service }: { service: ServiceRecord }) {
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null)
   const historySummary = summarizeHistory(service.history)
   const historyDays = service.historyDays ?? []
@@ -166,6 +167,7 @@ function ServiceUptimeChart({ service }: { service: ServiceRecord }) {
 export const ServiceGroupList = memo(function ServiceGroupList({
   services,
   loadState = 'ready',
+  onSelectService,
 }: ServiceGroupListProps) {
   const [todayUtc, setTodayUtc] = useState(() => new Date().toISOString().slice(0, 10))
 
@@ -214,7 +216,22 @@ export const ServiceGroupList = memo(function ServiceGroupList({
                   <li className="service-row" key={service.id}>
                     <div className="service-row__top">
                       <div className="service-row__identity">
-                        <h4>{service.name}</h4>
+                        <h4>
+                          <a
+                            className="service-row__link"
+                            href={`/services/${encodeURIComponent(service.id)}`}
+                            onClick={
+                              onSelectService
+                                ? (event) => {
+                                    event.preventDefault()
+                                    onSelectService(service.id)
+                                  }
+                                : undefined
+                            }
+                          >
+                            {service.name}
+                          </a>
+                        </h4>
                       </div>
                       <div className="service-row__summary">
                         <strong>

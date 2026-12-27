@@ -2,6 +2,7 @@ import { startTransition, useEffect, useRef, useState, type MouseEvent } from 'r
 
 import { HomePage } from './routes/HomePage'
 import { IncidentsPage } from './routes/IncidentsPage'
+import { ServiceDetailPage } from './routes/ServiceDetailPage'
 import {
   EMPTY_INCIDENT_PAGE_DATA,
   EMPTY_STATUS_SNAPSHOT,
@@ -14,10 +15,24 @@ import {
   type StatusSnapshot,
 } from './lib/api'
 
-type RoutePath = '/' | '/incidents'
+type RoutePath = '/' | '/incidents' | `/services/${string}`
+
+export function extractServiceId(pathname: string): string | null {
+  const match = pathname.match(/^\/services\/([^/]+)$/)
+  if (!match?.[1]) return null
+
+  try {
+    return decodeURIComponent(match[1])
+  } catch {
+    return match[1]
+  }
+}
 
 export function resolveRoutePath(pathname: string): RoutePath {
-  return pathname === '/incidents' ? '/incidents' : '/'
+  if (pathname === '/incidents') return '/incidents'
+  const serviceId = extractServiceId(pathname)
+  if (serviceId) return `/services/${encodeURIComponent(serviceId)}`
+  return '/'
 }
 
 function readPathname(): RoutePath {
@@ -40,8 +55,8 @@ function isSafeAssetHref(href: string): boolean {
   return isSafeNavigationHref(href)
 }
 
-function updateDocumentMetadata(product: StatusProduct, pathname: RoutePath): void {
-  const pageLabel = pathname === '/incidents' ? 'Incidents' : 'Status'
+function updateDocumentMetadata(product: StatusProduct, pathname: RoutePath, serviceName?: string): void {
+  const pageLabel = serviceName ?? (pathname === '/incidents' ? 'Incidents' : 'Status')
   document.title = `${pageLabel} · ${product.name}`
 
   if (product.accentColor && /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(product.accentColor)) {
@@ -79,6 +94,10 @@ export default function App() {
   const [retryToken, setRetryToken] = useState(0)
   const mainRef = useRef<HTMLElement>(null)
   const previousPathname = useRef(pathname)
+  const activeServiceId = extractServiceId(pathname)
+  const activeService = activeServiceId
+    ? snapshot.services.find((entry) => entry.id === activeServiceId)
+    : undefined
   const product = pathname === '/incidents' ? incidentPageData.product : snapshot.product
 
   useEffect(() => {
@@ -188,20 +207,18 @@ export default function App() {
   }, [pathname, retryToken])
 
   useEffect(() => {
-    updateDocumentMetadata(product, pathname)
+    updateDocumentMetadata(product, pathname, activeService?.name)
 
     if (previousPathname.current !== pathname) {
       window.scrollTo(0, 0)
       mainRef.current?.focus({ preventScroll: true })
       previousPathname.current = pathname
     }
-  }, [pathname, product])
+  }, [activeService?.name, pathname, product])
 
   const retryPageData = () => setRetryToken((value) => value + 1)
 
-  const navigate = (nextPath: RoutePath) => (event: MouseEvent<HTMLAnchorElement>) => {
-    event.preventDefault()
-
+  const navigateTo = (nextPath: RoutePath) => {
     if (typeof window === 'undefined' || window.location.pathname === nextPath) {
       return
     }
@@ -220,6 +237,11 @@ export default function App() {
     startTransition(() => {
       setPathname(nextPath)
     })
+  }
+
+  const navigate = (nextPath: RoutePath) => (event: MouseEvent<HTMLAnchorElement>) => {
+    event.preventDefault()
+    navigateTo(nextPath)
   }
 
   const logo = product.logo && isSafeAssetHref(product.logo) ? product.logo : undefined
@@ -290,9 +312,18 @@ export default function App() {
         ) : null}
         {pathname === '/incidents' ? (
           <IncidentsPage data={incidentPageData} loadState={snapshotLoadState} onRetry={retryPageData} />
+        ) : activeServiceId ? (
+          <ServiceDetailPage
+            loadState={snapshotLoadState}
+            onBack={() => navigateTo('/')}
+            onRetry={retryPageData}
+            serviceId={activeServiceId}
+            snapshot={snapshot}
+          />
         ) : (
           <HomePage
             onRetry={retryPageData}
+            onSelectService={(serviceId) => navigateTo(`/services/${encodeURIComponent(serviceId)}`)}
             snapshot={snapshot}
             loadState={snapshotLoadState}
           />
