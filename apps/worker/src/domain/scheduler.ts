@@ -24,6 +24,7 @@ type OpenIncidentRow = {
 
 type ServiceStatusRow = {
   current_status: 'up' | 'down'
+  checked_at: string | null
   failing_since: string | null
   failure_count: number
   recovery_count: number
@@ -32,6 +33,7 @@ type ServiceStatusRow = {
 type ServiceRuntimeStateRow = {
   service_id: string
   current_status: 'up' | 'down' | null
+  checked_at: string | null
   failing_since: string | null
   failure_count: number | null
   recovery_count: number | null
@@ -88,6 +90,7 @@ async function listServiceRuntimeStates(database: D1Database): Promise<Map<strin
       `
         SELECT services.id AS service_id,
                service_status.current_status,
+               service_status.checked_at,
                service_status.failing_since,
                service_status.failure_count,
                service_status.recovery_count,
@@ -112,6 +115,7 @@ async function listServiceRuntimeStates(database: D1Database): Promise<Map<strin
             ? null
             : {
                 current_status: row.current_status,
+                checked_at: row.checked_at ?? null,
                 failing_since: row.failing_since,
                 failure_count: row.failure_count ?? 0,
                 recovery_count: row.recovery_count ?? 0,
@@ -638,6 +642,23 @@ async function materializeSnapshotServices(
   }
 }
 
+function isServiceDueForCheck(
+  service: StatusService,
+  previousStatus: ServiceStatusRow | null,
+  checkedAtMs: number
+): boolean {
+  if (service.intervalMinutes === undefined || !previousStatus?.checked_at) {
+    return true
+  }
+
+  const lastCheckedMs = Date.parse(previousStatus.checked_at)
+  if (!Number.isFinite(lastCheckedMs) || !Number.isFinite(checkedAtMs)) {
+    return true
+  }
+
+  return checkedAtMs - lastCheckedMs >= service.intervalMinutes * 60_000
+}
+
 export async function runScheduledChecks(
   env: unknown,
   fetcher: Fetcher = globalThis.fetch,
@@ -678,8 +699,12 @@ export async function runScheduledChecks(
 
     let upCount = 0
     let downCount = 0
+    const checkedAtMs = Date.parse(checkedAt)
+    const dueServices = config.services.filter((service) =>
+      isServiceDueForCheck(service, runtimeStates.get(service.id)?.previousStatus ?? null, checkedAtMs)
+    )
     const serviceResults = await runConfiguredChecksConcurrently(
-      config.services,
+      dueServices,
       fetcher,
       remoteProbeUrl,
       remoteProbeToken,
@@ -894,7 +919,7 @@ export async function runScheduledChecks(
     await materializeSnapshotServices(database, config, checkedAt, runId, logger)
 
     const summary = {
-      servicesChecked: config.services.length,
+      servicesChecked: dueServices.length,
       upCount,
       downCount,
     }

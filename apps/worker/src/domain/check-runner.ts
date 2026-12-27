@@ -411,6 +411,7 @@ export async function runConfiguredCheck(
       method,
       headers: check.headers,
       body: check.body,
+      ...(check.redirect ? { redirect: check.redirect } : {}),
       signal: AbortSignal.timeout(check.timeoutMs ?? DEFAULT_HTTP_CHECK_TIMEOUT_MS),
     })
     const latencyMs = Date.now() - startedAt

@@ -87,6 +87,7 @@ function createFakeDatabase(initial?: {
                   return {
                     service_id: service.id,
                     current_status: status?.current_status ?? null,
+                    checked_at: status?.checked_at ?? null,
                     failing_since: status?.failing_since ?? null,
                     failure_count: status?.failure_count ?? null,
                     recovery_count: status?.recovery_count ?? null,
@@ -1040,5 +1041,46 @@ describe('runScheduledChecks', () => {
       serviceId: 'api',
       status: 'down',
     })
+  })
+
+  it('skips services whose intervalMinutes has not elapsed and runs them once due', async () => {
+    const { database, state } = createFakeDatabase()
+    const fetcher = vi.fn(async () => new Response('ok', { status: 200 }))
+    const env = {
+      PULSEFLARE_D1: database,
+      STATUS_CONFIG: {
+        site: { name: 'Pulseflare' },
+        services: [
+          {
+            id: 'slow',
+            name: 'Slow Service',
+            intervalMinutes: 5,
+            checks: [{ type: 'http' as const, url: 'https://slow.example.com/health' }],
+          },
+          {
+            id: 'fast',
+            name: 'Fast Service',
+            checks: [{ type: 'http' as const, url: 'https://fast.example.com/health' }],
+          },
+        ],
+        notifications: { providers: [] },
+        maintenances: [],
+      },
+    }
+
+    const first = await runScheduledChecks(env, fetcher, '2026-04-25T08:00:00.000Z')
+    expect(first).toEqual({ servicesChecked: 2, upCount: 2, downCount: 0 })
+    expect(fetcher).toHaveBeenCalledTimes(2)
+
+    const second = await runScheduledChecks(env, fetcher, '2026-04-25T08:02:00.000Z')
+    expect(second).toEqual({ servicesChecked: 1, upCount: 1, downCount: 0 })
+    expect(fetcher).toHaveBeenCalledTimes(3)
+    expect(state.statuses.find((row) => row.service_id === 'slow')?.checked_at).toBe('2026-04-25T08:00:00.000Z')
+    expect(state.statuses.find((row) => row.service_id === 'fast')?.checked_at).toBe('2026-04-25T08:02:00.000Z')
+
+    const third = await runScheduledChecks(env, fetcher, '2026-04-25T08:05:00.000Z')
+    expect(third).toEqual({ servicesChecked: 2, upCount: 2, downCount: 0 })
+    expect(fetcher).toHaveBeenCalledTimes(5)
+    expect(state.statuses.find((row) => row.service_id === 'slow')?.checked_at).toBe('2026-04-25T08:05:00.000Z')
   })
 })

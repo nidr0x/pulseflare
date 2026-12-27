@@ -6,12 +6,28 @@ export function inspectStatusConfig(rawConfig, env = process.env) {
   const config = parseStatusConfig(rawConfig)
   const probes = { local: 0, region: 0, proxy: 0 }
   const secretNames = new Set()
+  const warnings = []
+  const staleAfterMinutes = config.staleAfterMinutes ?? 5
+  let totalChecks = 0
 
   for (const service of config.services) {
+    totalChecks += service.checks.length
+    if (service.intervalMinutes !== undefined && service.intervalMinutes >= staleAfterMinutes) {
+      warnings.push(
+        `Service "${service.id}" has intervalMinutes=${service.intervalMinutes} >= staleAfterMinutes=${staleAfterMinutes}; it may appear stale between checks.`
+      )
+    }
     for (const check of service.checks) {
       const kind = check.probe?.kind ?? 'local'
       probes[kind] += 1
     }
+  }
+
+  const totalProviders = config.notifications.providers.length
+  if (totalChecks + totalProviders > 40) {
+    warnings.push(
+      `Configured ${totalChecks} checks and ${totalProviders} notification providers (${totalChecks + totalProviders} potential subrequests), approaching the Cloudflare Workers Free limit of 50 subrequests per invocation.`
+    )
   }
 
   for (const provider of config.notifications.providers) {
@@ -43,10 +59,13 @@ export function inspectStatusConfig(rawConfig, env = process.env) {
     siteName: config.site.name,
     servicesCount: config.services.length,
     maintenancesCount: config.maintenances.length,
+    totalChecks,
+    totalProviders,
     probes,
     requiredSecrets,
     requiresRemoteProbe,
     missingEnv,
+    warnings,
   }
 }
 
@@ -72,6 +91,10 @@ async function main() {
   console.log(
     `Notification secrets: ${summary.requiredSecrets.length > 0 ? summary.requiredSecrets.join(', ') : 'none'}`
   )
+
+  for (const warning of summary.warnings) {
+    console.warn(`Warning: ${warning}`)
+  }
 
   if (checkEnv && summary.missingEnv.length > 0) {
     console.error(`Missing environment variables/secrets: ${summary.missingEnv.join(', ')}`)
