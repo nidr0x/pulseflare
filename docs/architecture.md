@@ -16,7 +16,7 @@ packages/
 
 ## Current pieces
 
-- a Worker entry point with live `/api/public/snapshot`, `/api/public/summary`, `/api/public/services`, `/api/public/incidents`, `/api/public/maintenance`, and `/api/health` routes
+- a Worker entry point with live `/api/public/snapshot`, `/api/public/summary`, `/api/public/services`, `/api/public/incidents`, `/api/public/maintenance`, `/api/health`, and stateless MCP `/api/mcp` routes
 - a protected `/api/install/bootstrap` route that creates the base D1 schema and seeds services from checked-in config
 - a React status site built into Worker static assets
 - config validation through `@pulseflare/schema`
@@ -31,6 +31,7 @@ Status transitions queue notification jobs for the Worker to retry from the D1 o
 The Worker:
 
 - serves `/api/public/summary`
+- serves a stateless read-only MCP endpoint at `/api/mcp` (optionally protected by `PULSEFLARE_MCP_TOKEN`)
 - serves a protected install bootstrap route at `/api/install/bootstrap`
 - reads config from the checked-in product config, with env override support if needed
 - serves the built public status app through Worker static assets
@@ -45,7 +46,7 @@ It owns:
 - incident and notification domain logic
 - D1 persistence
 
-Public traffic enters through [`apps/worker/src/index.ts`](../apps/worker/src/index.ts). Public status routes live in [`apps/worker/src/routes/public.ts`](../apps/worker/src/routes/public.ts); install bootstrap lives in [`apps/worker/src/routes/bootstrap.ts`](../apps/worker/src/routes/bootstrap.ts).
+Public traffic enters through [`apps/worker/src/index.ts`](../apps/worker/src/index.ts). Public status routes live in [`apps/worker/src/routes/public.ts`](../apps/worker/src/routes/public.ts); the stateless MCP endpoint lives in [`apps/worker/src/routes/mcp.ts`](../apps/worker/src/routes/mcp.ts); install bootstrap lives in [`apps/worker/src/routes/bootstrap.ts`](../apps/worker/src/routes/bootstrap.ts).
 
 ### `apps/web`
 

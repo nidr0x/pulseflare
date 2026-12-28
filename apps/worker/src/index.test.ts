@@ -500,4 +500,37 @@ describe('worker routing', () => {
     expect(response.status).toBe(401)
     expect(cache.deletedUrls).toEqual([])
   })
+
+  it('routes POST /api/mcp to the worker instead of static assets with security headers', async () => {
+    let assetsFetchCount = 0
+
+    const response = await worker.fetch(
+      new Request('https://example.com/api/mcp', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
+      }),
+      {
+        ASSETS: {
+          fetch() {
+            assetsFetchCount += 1
+            return Promise.resolve(new Response('unexpected'))
+          },
+        },
+        ...BOOTSTRAP_ENV,
+      } as never,
+      {} as ExecutionContext
+    )
+
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-security-policy')).toContain("default-src 'self'")
+    expect(response.headers.get('x-content-type-options')).toBe('nosniff')
+    expect(response.headers.get('mcp-protocol-version')).toBe('2025-06-18')
+    await expect(response.json()).resolves.toEqual({
+      jsonrpc: '2.0',
+      id: 1,
+      result: {},
+    })
+    expect(assetsFetchCount).toBe(0)
+  })
 })

@@ -1,4 +1,5 @@
 import { handleBootstrapInstall, handleTestNotification } from './routes/bootstrap'
+import { handleMcpRequest } from './routes/mcp'
 import { getWorkerAssets } from './config'
 import { getObservabilityError, emitObservabilityEvent } from './observability'
 import { withSecurityHeaders } from './security'
@@ -100,6 +101,10 @@ async function handleApiRequest(
     }
 
     return handleTestNotification(request, env)
+  }
+
+  if (pathname === '/api/mcp') {
+    return handleMcpRequest(request, env)
   }
 
   const route = resolvePublicRoute(pathname)

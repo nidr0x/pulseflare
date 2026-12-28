@@ -13,10 +13,10 @@ import {
   type PublicServiceStatusRecord,
 } from '../repositories/d1'
 
-type ServiceState = 'operational' | 'degraded' | 'outage' | 'unknown'
-type PublicMaintenanceStatus = 'scheduled' | 'in_progress' | 'completed'
-type PublicSummaryStatus = 'operational' | 'degraded' | 'unknown'
-type PublicProductPayload = {
+export type ServiceState = 'operational' | 'degraded' | 'outage' | 'unknown'
+export type PublicMaintenanceStatus = 'scheduled' | 'in_progress' | 'completed'
+export type PublicSummaryStatus = 'operational' | 'degraded' | 'unknown'
+export type PublicProductPayload = {
   name: string
   description: string
   logo?: string
@@ -24,6 +24,45 @@ type PublicProductPayload = {
   accentColor?: string
   theme?: 'auto' | 'light' | 'dark'
   navigation: Array<{ label: string; href: string }>
+}
+export type PublicSummaryPayload = {
+  status: PublicSummaryStatus
+  upCount: number
+  downCount: number
+  totalCount: number
+  checkedAt: string | null
+  staleAfterMinutes: number
+}
+export type PublicServicePayload = {
+  id: string
+  name: string
+  group: string | null
+  status: ServiceState
+  uptimePercentage: number | null
+  latencyMs: number | null
+  history: Array<'up' | 'degraded' | 'down' | 'unknown'>
+  historyDays: string[]
+  locations: PublicServiceHistoryRecord['locations']
+  notes: string
+}
+export type PublicIncidentPayload = {
+  id: string
+  title: string
+  status: 'open' | 'resolved'
+  impact: 'minor' | 'major'
+  startedAt: string
+  resolvedAt?: string
+  summary: string
+  services: string[]
+}
+export type PublicMaintenancePayload = {
+  id: string
+  title: string
+  body: string
+  start: string
+  end?: string
+  status: PublicMaintenanceStatus
+  services: string[]
 }
 
 const HISTORY_WINDOW_DAYS = 90
@@ -153,10 +192,21 @@ function countDegradedServices(services: unknown[]): number {
   ).length
 }
 
-export async function handlePublicSummary(env: unknown, now = new Date()): Promise<Response> {
+export async function getPublicSummaryData(
+  env: unknown,
+  now = new Date()
+): Promise<{ product: PublicProductPayload; summary: PublicSummaryPayload }> {
   const config = getRuntimeConfig(env)
+  return {
+    product: buildPublicProduct(config),
+    summary: await buildResolvedSummary(env, config, now),
+  }
+}
 
-  return publicJson(await buildResolvedSummary(env, config, now))
+export async function handlePublicSummary(env: unknown, now = new Date()): Promise<Response> {
+  const { summary } = await getPublicSummaryData(env, now)
+
+  return publicJson(summary)
 }
 
 function mapServiceState(status: PublicServiceStatusRecord['status'] | undefined): ServiceState {
@@ -241,7 +291,7 @@ function buildServicePayload(
   historyRecord: PublicServiceHistoryRecord | undefined,
   now: Date,
   staleAfterMinutes: number
-) {
+): PublicServicePayload {
   const stale = isStale(statusRecord?.checkedAt, now, staleAfterMinutes)
   const latencyMs = getMedianLatency(historyRecord?.locations ?? [])
   const status = applyDegradedLatencyThreshold(
@@ -285,7 +335,7 @@ export async function buildRuntimeServicesPayload(
   database: D1Database,
   now: Date,
   preloadedStatuses?: Map<string, PublicServiceStatusRecord>
-): Promise<unknown[]> {
+): Promise<PublicServicePayload[]> {
   const [statusRecords, history] = await Promise.all([
     preloadedStatuses
       ? Promise.resolve<PublicServiceStatusRecord[] | null>(null)
@@ -301,7 +351,7 @@ export async function buildRuntimeServicesPayload(
   )
 }
 
-async function buildServicesPayload(env: unknown, now: Date) {
+async function buildServicesPayload(env: unknown, now: Date): Promise<PublicServicePayload[]> {
   const config = getRuntimeConfig(env)
   const database = getWorkerDatabase(env)
 
@@ -326,7 +376,7 @@ function resolveMaterializedServices(
   statuses: Map<string, PublicServiceStatusRecord>,
   snapshotUpdatedAt: string,
   now: Date
-): { services: unknown[]; statuses: Map<string, PublicServiceStatusRecord> } | null {
+): { services: PublicServicePayload[]; statuses: Map<string, PublicServiceStatusRecord> } | null {
   const byId = new Map<string, Record<string, unknown>>()
 
   for (const entry of materializedServices) {
@@ -379,7 +429,7 @@ function resolveMaterializedServices(
       group: service.group ?? null,
       status,
       notes: getServiceNotes(service, status, statusRecord.checkedAt, stale),
-    }
+    } as PublicServicePayload
   })
 
   return { services, statuses: resolvedStatuses }
@@ -419,17 +469,26 @@ async function resolveFreshMaterializedServices(
   )
 }
 
-export async function handlePublicServices(env: unknown, now = new Date()): Promise<Response> {
+export async function getPublicServicesData(
+  env: unknown,
+  now = new Date()
+): Promise<PublicServicePayload[]> {
   const config = getRuntimeConfig(env)
   const database = getWorkerDatabase(env)
   const resolved = database
     ? await resolveFreshMaterializedServices(database, config, now)
     : null
 
-  return publicJson({ services: resolved?.services ?? (await buildServicesPayload(env, now)) })
+  return resolved?.services ?? (await buildServicesPayload(env, now))
 }
 
-function buildIncidentPayload(incidents: Awaited<ReturnType<typeof listPublicIncidents>>) {
+export async function handlePublicServices(env: unknown, now = new Date()): Promise<Response> {
+  return publicJson({ services: await getPublicServicesData(env, now) })
+}
+
+function buildIncidentPayload(
+  incidents: Awaited<ReturnType<typeof listPublicIncidents>>
+): PublicIncidentPayload[] {
   return incidents.map((incident) => {
     const resolved = incident.status === 'resolved'
 
@@ -448,7 +507,15 @@ function buildIncidentPayload(incidents: Awaited<ReturnType<typeof listPublicInc
   })
 }
 
-export async function handlePublicIncidents(env: unknown, now = new Date()): Promise<Response> {
+export async function getPublicIncidentsData(
+  env: unknown,
+  now = new Date()
+): Promise<{
+  product: PublicProductPayload
+  services: Array<{ id: string; name: string }>
+  incidents: PublicIncidentPayload[]
+  maintenance: PublicMaintenancePayload[]
+}> {
   const config = getRuntimeConfig(env)
   const database = getWorkerDatabase(env)
   const [incidents, maintenance] = await Promise.all([
@@ -456,12 +523,16 @@ export async function handlePublicIncidents(env: unknown, now = new Date()): Pro
     Promise.resolve(buildMaintenancePayload(config, now)),
   ])
 
-  return publicJson({
+  return {
     product: buildPublicProduct(config),
     services: config.services.map(({ id, name }) => ({ id, name })),
     incidents: buildIncidentPayload(incidents),
     maintenance,
-  })
+  }
+}
+
+export async function handlePublicIncidents(env: unknown, now = new Date()): Promise<Response> {
+  return publicJson(await getPublicIncidentsData(env, now))
 }
 
 function getPublicMaintenanceStatus(
@@ -487,7 +558,7 @@ function getEffectivePastTimestamp(start: string, end: string | undefined): numb
   return Date.parse(end ?? start)
 }
 
-function buildMaintenancePayload(config: StatusConfig, now: Date) {
+function buildMaintenancePayload(config: StatusConfig, now: Date): PublicMaintenancePayload[] {
   const validServiceIds = new Set(config.services.map((service) => service.id))
   const nowMs = now.getTime()
   const recentCutoffMs = nowMs - RECENT_MAINTENANCE_WINDOW_DAYS * 24 * 60 * 60 * 1000
@@ -519,11 +590,27 @@ function buildMaintenancePayload(config: StatusConfig, now: Date) {
   return [...activeAndUpcoming, ...recentCompleted].slice(0, MAINTENANCE_RESPONSE_LIMIT)
 }
 
-export async function handlePublicMaintenance(env: unknown, now = new Date()): Promise<Response> {
-  return publicJson({ maintenance: buildMaintenancePayload(getRuntimeConfig(env), now) })
+export function getPublicMaintenanceData(
+  env: unknown,
+  now = new Date()
+): PublicMaintenancePayload[] {
+  return buildMaintenancePayload(getRuntimeConfig(env), now)
 }
 
-export async function handlePublicSnapshot(env: unknown, now = new Date()): Promise<Response> {
+export async function handlePublicMaintenance(env: unknown, now = new Date()): Promise<Response> {
+  return publicJson({ maintenance: getPublicMaintenanceData(env, now) })
+}
+
+export async function getPublicSnapshotData(
+  env: unknown,
+  now = new Date()
+): Promise<{
+  product: PublicProductPayload
+  summary: PublicSummaryPayload
+  services: PublicServicePayload[]
+  incidents: PublicIncidentPayload[]
+  maintenance: PublicMaintenancePayload[]
+}> {
   const config = getRuntimeConfig(env)
   const database = getWorkerDatabase(env)
 
@@ -531,13 +618,13 @@ export async function handlePublicSnapshot(env: unknown, now = new Date()): Prom
     const statuses = new Map<string, PublicServiceStatusRecord>()
     const services = await buildServicesPayload(env, now)
 
-    return publicJson({
+    return {
       product: buildPublicProduct(config),
       summary: buildSummaryPayload(config, statuses, now),
       services,
       incidents: [],
       maintenance: buildMaintenancePayload(config, now),
-    })
+    }
   }
 
   // Prefer the scheduler-materialized services payload: it avoids rescanning
@@ -560,24 +647,29 @@ export async function handlePublicSnapshot(env: unknown, now = new Date()): Prom
   const summaryStatuses = resolved ? resolved.statuses : statuses
   const degradedCount = countDegradedServices(services)
 
-  return publicJson({
+  return {
     product: buildPublicProduct(config),
     summary: buildSummaryPayload(config, summaryStatuses, now, degradedCount),
     services,
     incidents: buildIncidentPayload(incidents),
     maintenance: buildMaintenancePayload(config, now),
-  })
+  }
 }
 
-export async function handleHealth(env: unknown, now = new Date()): Promise<Response> {
-  // Health must always reflect the latest scheduler state, so browsers and
-  // intermediaries are told never to cache it.
-  const headers = { 'cache-control': 'no-store' }
+export async function handlePublicSnapshot(env: unknown, now = new Date()): Promise<Response> {
+  return publicJson(await getPublicSnapshotData(env, now))
+}
+
+export async function getHealthData(
+  env: unknown,
+  now = new Date()
+): Promise<{ statusCode: 200 | 503; body: Record<string, unknown> }> {
   const database = getWorkerDatabase(env)
 
   if (!database) {
-    return Response.json(
-      {
+    return {
+      statusCode: 503,
+      body: {
         status: 'unknown',
         lastRun: null,
         diagnostics: {
@@ -585,8 +677,7 @@ export async function handleHealth(env: unknown, now = new Date()): Promise<Resp
           hint: 'Missing PULSEFLARE_D1 binding. Configure D1 in wrangler.toml.',
         },
       },
-      { status: 503, headers }
-    )
+    }
   }
 
   let lastRun: Awaited<ReturnType<typeof getLatestCompletedSchedulerRun>>
@@ -599,8 +690,9 @@ export async function handleHealth(env: unknown, now = new Date()): Promise<Resp
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     const missingSchema = /no such table/i.test(message)
-    return Response.json(
-      {
+    return {
+      statusCode: 503,
+      body: {
         status: 'degraded',
         lastRun: null,
         diagnostics: {
@@ -611,8 +703,7 @@ export async function handleHealth(env: unknown, now = new Date()): Promise<Resp
             : message,
         },
       },
-      { status: 503, headers }
-    )
+    }
   }
 
   const staleAfterMinutes = getRuntimeConfig(env).staleAfterMinutes ?? DEFAULT_STALE_AFTER_MINUTES
@@ -621,8 +712,9 @@ export async function handleHealth(env: unknown, now = new Date()): Promise<Resp
     Boolean(lastRun.finishedAt) &&
     now.getTime() - Date.parse(lastRun.finishedAt as string) <= staleAfterMinutes * 60_000
 
-  return Response.json(
-    {
+  return {
+    statusCode: healthy ? 200 : 503,
+    body: {
       status: healthy ? 'ok' : 'degraded',
       lastRun: lastRun
         ? {
@@ -645,8 +737,17 @@ export async function handleHealth(env: unknown, now = new Date()): Promise<Resp
             },
           }),
     },
-    { status: healthy ? 200 : 503, headers }
-  )
+  }
+}
+
+export async function handleHealth(env: unknown, now = new Date()): Promise<Response> {
+  // Health must always reflect the latest scheduler state, so browsers and
+  // intermediaries are told never to cache it.
+  const { statusCode, body } = await getHealthData(env, now)
+  return Response.json(body, {
+    status: statusCode,
+    headers: { 'cache-control': 'no-store' },
+  })
 }
 
 function escapeXml(value: string): string {

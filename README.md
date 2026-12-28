@@ -163,12 +163,43 @@ The repository contains:
 - webhook notifications with grace-period handling
 - persisted check history, uptime calculations, stale-state detection, and retention cleanup
 - thresholded incident transitions with retryable webhook delivery
+- stateless MCP server endpoint at `/api/mcp` for read-only status queries
 - public status UI bundled into the Worker deployment
 - GitHub Actions deployment flow
 
 The bootstrap endpoint accepts `POST /api/install/bootstrap` with an
 `Authorization: Bearer <token>` header. Do not put the token in a URL query
 parameter.
+
+### MCP integration
+
+Pulseflare exposes a stateless Streamable HTTP MCP endpoint at `POST /api/mcp`
+(`https://<your-status-host>/api/mcp`). It provides read-only access to the
+same status and diagnostic data as the public REST API without adding extra
+runtime dependencies.
+
+Available tools:
+
+- `get_status_summary`: site metadata and overall status counts
+- `list_services`: monitored services with optional `status`, `group`, and `includeHistory` filters
+- `get_service`: single service status and related incidents by `serviceId`
+- `list_incidents`: recent incidents with optional `status`, `impact`, `serviceId`, and `limit` filters
+- `list_maintenance`: maintenance windows with optional `status` and `serviceId` filters
+- `get_monitor_health`: latest scheduler run and notification outbox diagnostics
+
+Available resources:
+
+- `pulseflare://snapshot`
+- `pulseflare://summary`
+- `pulseflare://services`
+- `pulseflare://services/{serviceId}`
+- `pulseflare://incidents`
+- `pulseflare://maintenance`
+- `pulseflare://health`
+
+To restrict access to `/api/mcp`, set the `PULSEFLARE_MCP_TOKEN` Worker secret.
+When set, requests must include `Authorization: Bearer <token>`. When unset,
+`/api/mcp` stays open for read-only status queries.
 ## Configuration example
 
 ```ts
