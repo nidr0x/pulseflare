@@ -6,6 +6,7 @@ export type WorkerEnv = Partial<Env> & {
     fetch(request: Request): Promise<Response>
   }
   PULSEFLARE_BOOTSTRAP_TOKEN?: string
+  PULSEFLARE_MCP_TOKEN?: string
   PULSEFLARE_REMOTE_PROBE_URL?: string
   PULSEFLARE_REMOTE_PROBE_TOKEN?: string
   STATUS_CONFIG?: StatusConfig
@@ -36,6 +37,17 @@ export function getBootstrapToken(env: unknown): string | undefined {
 
   const { PULSEFLARE_BOOTSTRAP_TOKEN } = env as WorkerEnv
   return PULSEFLARE_BOOTSTRAP_TOKEN
+}
+
+export function getMcpToken(env: unknown): string | undefined {
+  if (!env || typeof env !== 'object') {
+    return undefined
+  }
+
+  const { PULSEFLARE_MCP_TOKEN } = env as WorkerEnv
+  return typeof PULSEFLARE_MCP_TOKEN === 'string' && PULSEFLARE_MCP_TOKEN.trim().length > 0
+    ? PULSEFLARE_MCP_TOKEN
+    : undefined
 }
 
 export function getWorkerSecret(env: unknown, name: string): string | undefined {
