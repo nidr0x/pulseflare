@@ -100,15 +100,17 @@ describe('scheduler lifecycle (real migrations)', () => {
         silentLogger
       )
 
-      const run = raw.prepare('SELECT started_at, finished_at FROM scheduler_runs').get() as {
+      const run = raw.prepare('SELECT id, started_at, finished_at FROM scheduler_runs').get() as {
+        id: string
         started_at: string
         finished_at: string
       }
+      expect(run.id).toBe('latest')
       expect(run.started_at).toBe(checkedAt)
       expect(run.finished_at).toBe(finishedAt)
       expect(Date.parse(run.finished_at)).toBeGreaterThan(Date.parse(run.started_at))
-      expect(raw.prepare('SELECT recorded_at FROM check_results').get()).toMatchObject({
-        recorded_at: checkedAt,
+      expect(raw.prepare('SELECT COUNT(*) AS count FROM check_results').get()).toMatchObject({
+        count: 0,
       })
       expect(raw.prepare('SELECT updated_at FROM snapshot_state').get()).toMatchObject({
         updated_at: checkedAt,
@@ -338,15 +340,12 @@ describe('scheduler lifecycle (real migrations)', () => {
     await runScheduledChecks(env, upProbe, checkedAt, upProbe, silentLogger)
 
     const remaining = {
-      oldResults: raw
-        .prepare('SELECT COUNT(*) AS count FROM check_results WHERE service_id = ?')
-        .get('legacy') as { count: number },
       oldRollups: raw
         .prepare('SELECT COUNT(*) AS count FROM daily_check_rollups WHERE service_id = ?')
         .get('legacy') as { count: number },
-      oldRuns: raw
-        .prepare('SELECT COUNT(*) AS count FROM scheduler_runs WHERE started_at < ?')
-        .get(checkedAt) as { count: number },
+      runs: raw
+        .prepare('SELECT id, started_at FROM scheduler_runs')
+        .all() as unknown as Array<{ id: string; started_at: string }>,
       oldOutbox: raw
         .prepare(
           "SELECT COUNT(*) AS count FROM notification_outbox WHERE service_id = ? AND status IN ('delivered', 'failed')"
@@ -357,9 +356,10 @@ describe('scheduler lifecycle (real migrations)', () => {
         .get() as { last_pruned_at: string | null },
     }
 
-    expect(remaining.oldResults.count).toBe(0)
     expect(remaining.oldRollups.count).toBe(0)
-    expect(remaining.oldRuns.count).toBe(0)
+    expect(remaining.runs).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: 'latest', started_at: checkedAt })])
+    )
     expect(remaining.oldOutbox.count).toBe(0)
     expect(remaining.lease.last_pruned_at).toBe(checkedAt)
 
@@ -429,5 +429,26 @@ describe('scheduler lifecycle (real migrations)', () => {
       { id: 'api', is_active: 1 },
       { id: 'blog', is_active: 0 },
     ])
+  })
+
+  it('skips writing scheduler_runs and snapshot_state when no services are due', async () => {
+    const { database, raw } = createMigrationBackedD1Database()
+    const env = createEnv(database, [{ ...apiService(), intervalMinutes: 10 }])
+    const firstAt = new Date(base).toISOString()
+    const secondAt = new Date(base + 5 * 60_000).toISOString()
+
+    await runScheduledChecks(env, upProbe, firstAt, upProbe, silentLogger)
+    const snapshotAfterFirst = raw
+      .prepare('SELECT updated_at FROM snapshot_state WHERE id = 1')
+      .get() as { updated_at: string }
+    const runAfterFirst = raw
+      .prepare("SELECT started_at FROM scheduler_runs WHERE id = 'latest'")
+      .get() as { started_at: string }
+
+    const skipped = await runScheduledChecks(env, upProbe, secondAt, upProbe, silentLogger)
+
+    expect(skipped).toEqual({ servicesChecked: 0, upCount: 0, downCount: 0 })
+    expect(raw.prepare('SELECT updated_at FROM snapshot_state WHERE id = 1').get()).toEqual(snapshotAfterFirst)
+    expect(raw.prepare("SELECT started_at FROM scheduler_runs WHERE id = 'latest'").get()).toEqual(runAfterFirst)
   })
 })

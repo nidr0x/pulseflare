@@ -134,11 +134,14 @@ function assertSchemaShape(scenario) {
   const indexNames = query(scenario, "SELECT name FROM sqlite_master WHERE type = 'index'").map((row) => row.name)
   assert.ok(indexNames.includes('incidents_one_open_per_service_idx'))
   assert.ok(indexNames.includes('notification_outbox_delivery_idx'))
-  assert.ok(indexNames.includes('check_results_recorded_idx'))
+  assert.equal(indexNames.includes('notification_outbox_pending_idx'), false)
+  assert.equal(indexNames.includes('check_results_service_recorded_idx'), false)
+  assert.equal(indexNames.includes('check_results_recorded_idx'), false)
   assert.equal(indexNames.includes('latency_points_recorded_idx'), false)
   assert.ok(indexNames.includes('daily_check_rollups_day_idx'))
   assert.ok(indexNames.includes('incidents_opened_at_idx'))
-  assert.ok(indexNames.includes('scheduler_runs_status_finished_idx'))
+  assert.equal(indexNames.includes('scheduler_runs_started_idx'), false)
+  assert.equal(indexNames.includes('scheduler_runs_status_finished_idx'), false)
 }
 
 const allMigrations = [
@@ -151,6 +154,7 @@ const allMigrations = [
   '0006_snapshot_state.sql',
   '0007_query_indexes.sql',
   '0008_drop_latency_points.sql',
+  '0009_optimize_d1_writes.sql',
 ]
 
 describe('D1 migrations', () => {
@@ -190,6 +194,16 @@ describe('D1 migrations', () => {
         "INSERT INTO incidents (id, service_id, status, latest_reason, opened_at) " +
           "VALUES ('incident-1', 'api', 'open', 'failed', '2026-04-25T08:01:00.000Z')"
       )
+      execute(
+        scenario,
+        "INSERT INTO scheduler_runs (id, started_at, finished_at, status, services_checked, up_count, down_count) " +
+          "VALUES ('run-old', '2026-04-25T07:00:00.000Z', '2026-04-25T07:00:05.000Z', 'succeeded', 1, 1, 0)"
+      )
+      execute(
+        scenario,
+        "INSERT INTO scheduler_runs (id, started_at, finished_at, status, services_checked, up_count, down_count) " +
+          "VALUES ('run-new', '2026-04-25T08:00:00.000Z', '2026-04-25T08:00:05.000Z', 'succeeded', 2, 2, 0)"
+      )
 
       const before = query(scenario, "SELECT name FROM sqlite_master WHERE type = 'index'").map((row) => row.name)
       assert.ok(before.includes('incidents_one_open_per_service_idx'))
@@ -199,10 +213,15 @@ describe('D1 migrations', () => {
         '0006_snapshot_state.sql',
         '0007_query_indexes.sql',
         '0008_drop_latency_points.sql',
+        '0009_optimize_d1_writes.sql',
       ])
       applyMigrations(scenario)
 
       assertSchemaShape(scenario)
+      assert.deepEqual(
+        query(scenario, 'SELECT id, finished_at, status, services_checked FROM scheduler_runs'),
+        [{ id: 'latest', finished_at: '2026-04-25T08:00:05.000Z', status: 'succeeded', services_checked: 2 }]
+      )
       assert.deepEqual(
         query(scenario, 'SELECT service_id, day, location_label, up_count, down_count, last_latency_ms FROM daily_check_rollups'),
         [{ service_id: 'api', day: '2026-04-25', location_label: 'region:iad', up_count: 1, down_count: 1, last_latency_ms: 40 }]
