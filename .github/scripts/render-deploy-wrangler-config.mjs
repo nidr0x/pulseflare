@@ -46,6 +46,59 @@ function addRemoteProbeUrl(config, remoteProbeUrl) {
   return `${lines.join('\n')}\n`
 }
 
+function applyDisableWorkersDev(config, disableWorkersDev) {
+  if (!disableWorkersDev) {
+    return config
+  }
+
+  let next = config
+  if (/^workers_dev = .*$/m.test(next)) {
+    next = next.replace(/^workers_dev = .*$/m, 'workers_dev = false')
+  } else {
+    next = replaceSingle(next, /^(name = ".*")$/m, '$1\nworkers_dev = false', 'worker name')
+  }
+
+  if (/^preview_urls = .*$/m.test(next)) {
+    next = next.replace(/^preview_urls = .*$/m, 'preview_urls = false')
+  } else {
+    next = replaceSingle(next, /^(workers_dev = false)$/m, '$1\npreview_urls = false', 'workers_dev')
+  }
+
+  return next
+}
+
+function addRoute(config, routePattern, routeZoneName) {
+  const hasPattern = Boolean(routePattern)
+  const hasZoneName = Boolean(routeZoneName)
+
+  if (!hasPattern && !hasZoneName) {
+    return config
+  }
+
+  if (!hasPattern || !hasZoneName) {
+    throw new Error('routePattern and routeZoneName must both be provided together')
+  }
+
+  assertSingleLineValue(routePattern, 'routePattern')
+  assertSingleLineValue(routeZoneName, 'routeZoneName')
+
+  const routeBlock = [
+    '[[routes]]',
+    `pattern = ${JSON.stringify(routePattern)}`,
+    `zone_name = ${JSON.stringify(routeZoneName)}`,
+  ]
+  const lines = config.trimEnd().split(/\r?\n/)
+  const d1Index = lines.findIndex((line) => line.trim() === '[[d1_databases]]')
+
+  if (d1Index >= 0) {
+    lines.splice(d1Index, 0, ...routeBlock, '')
+    return `${lines.join('\n')}\n`
+  }
+
+  lines.push('', ...routeBlock)
+  return `${lines.join('\n')}\n`
+}
+
 export function renderDeployWranglerConfig({
   sourcePath = 'apps/worker/wrangler.toml',
   outputPath = 'apps/worker/wrangler.deploy.toml',
@@ -54,6 +107,9 @@ export function renderDeployWranglerConfig({
   databaseId,
   checkCron = '* * * * *',
   remoteProbeUrl,
+  routePattern,
+  routeZoneName,
+  disableWorkersDev = false,
 } = {}) {
   if (!workerName || !databaseName || !databaseId) {
     throw new Error('workerName, databaseName, and databaseId are required')
@@ -67,10 +123,12 @@ export function renderDeployWranglerConfig({
   let config = readFileSync(sourcePath, 'utf8')
 
   config = replaceSingle(config, /^name = ".*"$/m, `name = ${JSON.stringify(workerName)}`, 'worker name')
+  config = applyDisableWorkersDev(config, disableWorkersDev)
   config = replaceSingle(config, /^database_name = ".*"$/m, `database_name = ${JSON.stringify(databaseName)}`, 'D1 database name')
   config = replaceSingle(config, /^database_id = ".*"$/m, `database_id = ${JSON.stringify(databaseId)}`, 'D1 database id')
   config = replaceSingle(config, /^crons = \[".*"\]$/m, `crons = [${JSON.stringify(checkCron)}]`, 'cron trigger')
   config = addRemoteProbeUrl(config, remoteProbeUrl)
+  config = addRoute(config, routePattern, routeZoneName)
 
   writeFileSync(outputPath, config)
 
@@ -84,5 +142,8 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
     databaseId: process.env.PULSEFLARE_D1_ID_RENDERED,
     checkCron: process.env.PULSEFLARE_CHECK_CRON_RENDERED || '* * * * *',
     remoteProbeUrl: process.env.PULSEFLARE_REMOTE_PROBE_URL_RENDERED,
+    routePattern: process.env.PULSEFLARE_ROUTE_PATTERN_RENDERED,
+    routeZoneName: process.env.PULSEFLARE_ROUTE_ZONE_NAME_RENDERED,
+    disableWorkersDev: process.env.PULSEFLARE_DISABLE_WORKERS_DEV_RENDERED === 'true',
   })
 }

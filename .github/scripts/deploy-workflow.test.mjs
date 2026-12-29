@@ -115,3 +115,32 @@ describe('deploy workflow', () => {
     )
   })
 })
+
+describe('publish-instance reusable workflow', () => {
+  const PUBLISH_WORKFLOW_PATH = new URL('../workflows/publish-instance.yml', import.meta.url)
+
+  it('exposes workflow_call and verifies instance config against upstream', () => {
+    const workflow = readFileSync(PUBLISH_WORKFLOW_PATH, 'utf8')
+    const verifyStart = workflow.indexOf('\n  verify:')
+    const publishStart = workflow.indexOf('\n  publish:')
+    const verifyJob = workflow.slice(verifyStart, publishStart)
+
+    assert.match(workflow, /^on:\n  workflow_call:/m)
+    assert.match(verifyJob, /timeout-minutes:\s*\d+/)
+    assert.match(verifyJob, /filter:\s*blob:none/)
+    assert.match(verifyJob, /run:\s*npm run verify\b/)
+  })
+
+  it('renders Wrangler config with route options and publishes orphan deploy branch', () => {
+    const workflow = readFileSync(PUBLISH_WORKFLOW_PATH, 'utf8')
+    const publishJob = workflow.slice(workflow.indexOf('  publish:'))
+
+    assert.match(publishJob, /run:\s*node \.github\/scripts\/render-deploy-wrangler-config\.mjs/)
+    assert.match(publishJob, /PULSEFLARE_ROUTE_PATTERN_RENDERED:/)
+    assert.match(publishJob, /PULSEFLARE_ROUTE_ZONE_NAME_RENDERED:/)
+    assert.match(publishJob, /PULSEFLARE_DISABLE_WORKERS_DEV_RENDERED:/)
+    assert.match(publishJob, /rm -rf \.\.\/source\/\.github\/workflows/)
+    assert.match(publishJob, /git switch --orphan "\$\{DEPLOY_BRANCH\}"/)
+    assert.match(publishJob, /git push --force origin "HEAD:\$\{DEPLOY_BRANCH\}"/)
+  })
+})

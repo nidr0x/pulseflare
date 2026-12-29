@@ -12,16 +12,22 @@ The `npm run deploy` command uses the root `wrangler.toml` for a standard instal
 
 ## Connect an existing Worker
 
-The Deploy button creates a new Worker. To reuse an existing Worker and D1 database:
+The Deploy button creates a new Worker. To reuse an existing Worker and D1 database without forking the application source, keep a small private config repository with:
+
+- `config/pulse.config.ts` — your private services, notifications, and maintenances.
+- `.pulseflare-version` — the upstream tag, branch, or commit SHA to build (for example, `v0.4.0`).
+- `.github/workflows/deploy.yml` — a thin caller workflow referencing `nidr0x/pulseflare/.github/workflows/publish-instance.yml@<ref>`.
+
+Then connect the Worker in Cloudflare:
 
 1. Open the Worker in Cloudflare and go to **Settings → Builds → Connect**.
-2. Select the private `pulseflare-homelab` repository and set `cloudflare-deploy` as its production branch.
+2. Select your private config repository and set `cloudflare-deploy` as its production branch.
 3. Set the root directory to `/`, the build command to `npm run build`, and the deploy command to `npm run deploy`.
 4. Keep GitHub Actions deployment disabled for this Worker so only Workers Builds deploys it.
 
-The private repository workflow overlays `config/pulse.config.ts` and the private Wrangler settings onto the current public source before publishing `cloudflare-deploy`. Keep the source repository private because that branch contains your instance configuration.
+The reusable workflow checks out the pinned upstream release, overlays `config/pulse.config.ts`, runs `npm run verify`, renders `apps/worker/wrangler.deploy.toml` (including optional `route_pattern`, `route_zone_name`, and `disable_workers_dev` inputs), and publishes the orphan `cloudflare-deploy` branch. Keep the config repository private because both the config and the generated deploy branch contain your instance settings.
 
-Cloudflare requires the Worker name to match the `name` in the Wrangler configuration. The existing private workflow renders this value from its repository settings.
+Cloudflare requires the Worker name to match the `name` in the Wrangler configuration, passed via the `worker_name` input.
 
 ## Deploy with GitHub Actions
 
