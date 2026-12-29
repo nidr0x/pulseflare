@@ -171,25 +171,6 @@ function prepareServiceStatus(
     )
 }
 
-function prepareCheckResult(database: D1Database, input: CheckRunResult & { serviceId: string; recordedAt: string }): D1PreparedStatement {
-  return database
-    .prepare(
-      `
-        INSERT INTO check_results (id, service_id, recorded_at, status, reason, latency_ms, location_label)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-      `
-    )
-    .bind(
-      crypto.randomUUID(),
-      input.serviceId,
-      input.recordedAt,
-      input.status,
-      input.reason,
-      input.latencyMs ?? null,
-      input.locationLabel ?? 'default'
-    )
-}
-
 function prepareDailyCheckRollup(
   database: D1Database,
   input: {
@@ -474,26 +455,12 @@ async function pruneHistoricalData(database: D1Database, retentionDays: number, 
 
   const cutoff = new Date(Date.parse(now) - retentionDays * 24 * 60 * 60 * 1000).toISOString()
   await database.batch([
-    database.prepare('DELETE FROM check_results WHERE recorded_at < ?').bind(cutoff),
     database.prepare('DELETE FROM daily_check_rollups WHERE day < ?').bind(cutoff.slice(0, 10)),
-    database.prepare('DELETE FROM scheduler_runs WHERE started_at < ?').bind(cutoff),
     database
       .prepare("DELETE FROM notification_outbox WHERE created_at < ? AND status IN ('delivered', 'failed')")
       .bind(cutoff),
     database.prepare('UPDATE scheduler_lease SET last_pruned_at = ? WHERE id = 1').bind(now),
   ])
-}
-
-async function startSchedulerRun(database: D1Database, id: string, startedAt: string): Promise<void> {
-  await database
-    .prepare(
-      `
-        INSERT INTO scheduler_runs (id, started_at, status)
-        VALUES (?, ?, 'running')
-      `
-    )
-    .bind(id, startedAt)
-    .run()
 }
 
 async function acquireSchedulerLease(database: D1Database, now: string, ownerId: string): Promise<boolean> {
@@ -591,34 +558,52 @@ async function releaseSchedulerLease(database: D1Database, now: string, ownerId:
 
 async function finishSchedulerRun(
   database: D1Database,
-  id: string,
+  startedAt: string,
   finishedAt: string,
   summary: ScheduledCheckSummary
 ): Promise<void> {
   await database
     .prepare(
       `
-        UPDATE scheduler_runs
-        SET status = 'succeeded', finished_at = ?, services_checked = ?, up_count = ?, down_count = ?
-        WHERE id = ?
+        INSERT INTO scheduler_runs (
+          id, started_at, finished_at, status, services_checked, up_count, down_count, error_message
+        ) VALUES ('latest', ?, ?, 'succeeded', ?, ?, ?, NULL)
+        ON CONFLICT(id) DO UPDATE SET
+          started_at = excluded.started_at,
+          finished_at = excluded.finished_at,
+          status = excluded.status,
+          services_checked = excluded.services_checked,
+          up_count = excluded.up_count,
+          down_count = excluded.down_count,
+          error_message = NULL
       `
     )
-    .bind(finishedAt, summary.servicesChecked, summary.upCount, summary.downCount, id)
+    .bind(startedAt, finishedAt, summary.servicesChecked, summary.upCount, summary.downCount)
     .run()
 }
 
-async function failSchedulerRun(database: D1Database, id: string, finishedAt: string, error: unknown): Promise<void> {
+async function failSchedulerRun(
+  database: D1Database,
+  startedAt: string,
+  finishedAt: string,
+  error: unknown
+): Promise<void> {
   const message = error instanceof Error ? error.message.slice(0, 500) : 'Unknown scheduler error'
 
   await database
     .prepare(
       `
-        UPDATE scheduler_runs
-        SET status = 'failed', finished_at = ?, error_message = ?
-        WHERE id = ?
+        INSERT INTO scheduler_runs (
+          id, started_at, finished_at, status, services_checked, up_count, down_count, error_message
+        ) VALUES ('latest', ?, ?, 'failed', 0, 0, 0, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          started_at = excluded.started_at,
+          finished_at = excluded.finished_at,
+          status = excluded.status,
+          error_message = excluded.error_message
       `
     )
-    .bind(finishedAt, message, id)
+    .bind(startedAt, finishedAt, message)
     .run()
 }
 
@@ -694,8 +679,6 @@ export async function runScheduledChecks(
 
   try {
     await leaseGuard.ensure()
-    await startSchedulerRun(database, runId, checkedAt)
-    runStarted = true
     await syncServices(database, config)
     const runtimeStates = await listServiceRuntimeStates(database)
 
@@ -705,6 +688,26 @@ export async function runScheduledChecks(
     const dueServices = config.services.filter((service) =>
       isServiceDueForCheck(service, runtimeStates.get(service.id)?.previousStatus ?? null, checkedAtMs)
     )
+
+    if (dueServices.length === 0) {
+      if (config.notifications.providers.length > 0) {
+        const secrets = Object.fromEntries(
+          config.notifications.providers
+            .filter((provider) => provider.secretName)
+            .map((provider) => [provider.secretName as string, getWorkerSecret(env, provider.secretName as string)])
+            .filter((entry): entry is [string, string] => typeof entry[1] === 'string')
+        )
+        await leaseGuard.ensure()
+        await dispatchPendingNotifications(database, config, notificationFetcher, new Date(checkedAt), secrets, logger)
+      }
+
+      await leaseGuard.ensure()
+      await pruneHistoricalData(database, config.retentionDays ?? DEFAULT_RETENTION_DAYS, checkedAt)
+      emitObservabilityEvent('info', 'scheduler.run.skipped', { runId, reason: 'no_services_due' }, logger)
+      return { servicesChecked: 0, upCount: 0, downCount: 0 }
+    }
+
+    runStarted = true
     const serviceResults = await runConfiguredChecksConcurrently(
       dueServices,
       fetcher,
@@ -781,16 +784,6 @@ export async function runScheduledChecks(
         }
 
         checkCountsByLocation.set(locationLabel, locationCounts)
-
-        if (checkResult.status === 'down') {
-          statements.push(
-            prepareCheckResult(database, {
-              ...checkResult,
-              serviceId: service.id,
-              recordedAt: checkedAt,
-            })
-          )
-        }
       }
 
       for (const [locationLabel, counts] of checkCountsByLocation) {
@@ -926,13 +919,13 @@ export async function runScheduledChecks(
       downCount,
     }
     await leaseGuard.ensure()
-    await finishSchedulerRun(database, runId, new Date().toISOString(), summary)
+    await finishSchedulerRun(database, checkedAt, new Date().toISOString(), summary)
     emitObservabilityEvent('info', 'scheduler.run.completed', { runId, ...summary }, logger)
     return summary
   } catch (error) {
     if (runStarted) {
       try {
-        await failSchedulerRun(database, runId, new Date().toISOString(), error)
+        await failSchedulerRun(database, checkedAt, new Date().toISOString(), error)
       } catch (cleanupError) {
         emitObservabilityEvent(
           'error',

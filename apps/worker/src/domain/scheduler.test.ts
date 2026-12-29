@@ -524,7 +524,7 @@ describe('runScheduledChecks', () => {
         downCount: 0,
       }),
     ])
-    expect(state.batchCalls).toEqual([2, 2, 5])
+    expect(state.batchCalls).toEqual([2, 2, 3])
   })
 
   it('persists a scheduler run to SQLite and serves it through the public snapshot', async () => {
@@ -880,7 +880,7 @@ describe('runScheduledChecks', () => {
       '2026-04-25T08:30:00.000Z'
     )
 
-    expect(state.checkResults).toEqual([expect.objectContaining({ status: 'down', locationLabel: 'region:fra' })])
+    expect(state.checkResults).toHaveLength(0)
     expect(state.latencyWrites).toHaveLength(0)
     expect(state.dailyRollups).toHaveLength(2)
     expect(state.statuses[0]?.current_status).toBe('down')
