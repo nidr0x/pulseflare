@@ -1,0 +1,227 @@
+name: Publish Pulseflare Instance
+
+on:
+  workflow_call:
+    inputs:
+      upstream_ref:
+        description: Upstream Pulseflare tag, branch, or commit SHA override (defaults to .pulseflare-version)
+        required: false
+        type: string
+        default: ''
+      config_path:
+        description: Path to pulse.config.ts inside the caller repository
+        required: false
+        type: string
+        default: config/pulse.config.ts
+      worker_name:
+        description: Cloudflare Worker name
+        required: true
+        type: string
+      d1_name:
+        description: Cloudflare D1 database name
+        required: true
+        type: string
+      d1_id:
+        description: Cloudflare D1 database ID
+        required: true
+        type: string
+      check_cron:
+        description: Cron expression for scheduled checks
+        required: false
+        type: string
+        default: '* * * * *'
+      remote_probe_url:
+        description: Optional HTTPS URL for shared remote regional probes
+        required: false
+        type: string
+        default: ''
+      route_pattern:
+        description: Optional Cloudflare route pattern (requires route_zone_name)
+        required: false
+        type: string
+        default: ''
+      route_zone_name:
+        description: Optional Cloudflare zone name (requires route_pattern)
+        required: false
+        type: string
+        default: ''
+      disable_workers_dev:
+        description: Disable workers.dev and preview URLs in the rendered Wrangler config
+        required: false
+        type: boolean
+        default: false
+      deploy_branch:
+        description: Orphan branch name published for Cloudflare Workers Builds
+        required: false
+        type: string
+        default: cloudflare-deploy
+      publish:
+        description: Whether to publish the orphan deploy branch after verification passes
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: publish-instance-${{ github.ref }}
+  cancel-in-progress: ${{ !inputs.publish }}
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out instance repository
+        uses: actions/checkout@v4
+        with:
+          path: private
+          filter: blob:none
+
+      - name: Resolve upstream ref
+        id: upstream
+        env:
+          INPUT_REF: ${{ inputs.upstream_ref }}
+        run: |
+          set -euo pipefail
+          if [ -n "${INPUT_REF}" ]; then
+            ref="${INPUT_REF}"
+          elif [ -f private/.pulseflare-version ]; then
+            ref="$(awk 'NF { print; exit }' private/.pulseflare-version | tr -d '\r' | xargs)"
+          else
+            echo "Missing upstream_ref input and private/.pulseflare-version file"
+            exit 1
+          fi
+          if [ -z "${ref}" ]; then
+            echo "Resolved upstream ref is empty"
+            exit 1
+          fi
+          echo "ref=${ref}" >> "${GITHUB_OUTPUT}"
+
+      - name: Check out upstream Pulseflare
+        uses: actions/checkout@v4
+        with:
+          repository: nidr0x/pulseflare
+          ref: ${{ steps.upstream.outputs.ref }}
+          path: source
+          filter: blob:none
+
+      - name: Apply instance configuration
+        env:
+          CONFIG_PATH: ${{ inputs.config_path }}
+        run: cp "private/${CONFIG_PATH}" source/config/pulse.config.ts
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Restore npm cache (PR)
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-node22-${{ hashFiles('source/package-lock.json') }}
+          restore-keys: |
+            npm-${{ runner.os }}-node22-
+
+      - name: Cache npm (non-PR)
+        if: github.event_name != 'pull_request'
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-node22-${{ hashFiles('source/package-lock.json') }}
+          restore-keys: |
+            npm-${{ runner.os }}-node22-
+
+      - name: Install dependencies
+        working-directory: source
+        run: npm ci --prefer-offline --no-audit --no-fund
+
+      - name: Verify project
+        working-directory: source
+        run: npm run verify
+
+  publish:
+    needs: verify
+    if: inputs.publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Check out instance repository
+        uses: actions/checkout@v4
+        with:
+          path: private
+          fetch-depth: 0
+
+      - name: Resolve upstream ref
+        id: upstream
+        env:
+          INPUT_REF: ${{ inputs.upstream_ref }}
+        run: |
+          set -euo pipefail
+          if [ -n "${INPUT_REF}" ]; then
+            ref="${INPUT_REF}"
+          elif [ -f private/.pulseflare-version ]; then
+            ref="$(awk 'NF { print; exit }' private/.pulseflare-version | tr -d '\r' | xargs)"
+          else
+            echo "Missing upstream_ref input and private/.pulseflare-version file"
+            exit 1
+          fi
+          if [ -z "${ref}" ]; then
+            echo "Resolved upstream ref is empty"
+            exit 1
+          fi
+          echo "ref=${ref}" >> "${GITHUB_OUTPUT}"
+
+      - name: Check out upstream Pulseflare
+        uses: actions/checkout@v4
+        with:
+          repository: nidr0x/pulseflare
+          ref: ${{ steps.upstream.outputs.ref }}
+          path: source
+          filter: blob:none
+
+      - name: Apply instance configuration
+        env:
+          CONFIG_PATH: ${{ inputs.config_path }}
+        run: cp "private/${CONFIG_PATH}" source/config/pulse.config.ts
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Render instance Wrangler config
+        working-directory: source
+        env:
+          PULSEFLARE_WORKER_NAME_RENDERED: ${{ inputs.worker_name }}
+          PULSEFLARE_D1_NAME_RENDERED: ${{ inputs.d1_name }}
+          PULSEFLARE_D1_ID_RENDERED: ${{ inputs.d1_id }}
+          PULSEFLARE_CHECK_CRON_RENDERED: ${{ inputs.check_cron }}
+          PULSEFLARE_REMOTE_PROBE_URL_RENDERED: ${{ inputs.remote_probe_url }}
+          PULSEFLARE_ROUTE_PATTERN_RENDERED: ${{ inputs.route_pattern }}
+          PULSEFLARE_ROUTE_ZONE_NAME_RENDERED: ${{ inputs.route_zone_name }}
+          PULSEFLARE_DISABLE_WORKERS_DEV_RENDERED: ${{ inputs.disable_workers_dev }}
+        run: node .github/scripts/render-deploy-wrangler-config.mjs
+
+      - name: Publish Cloudflare Builds branch
+        working-directory: private
+        env:
+          DEPLOY_BRANCH: ${{ inputs.deploy_branch }}
+          UPSTREAM_REF: ${{ steps.upstream.outputs.ref }}
+        run: |
+          set -euo pipefail
+          rm -rf ../source/.github/workflows
+          upstream_sha="$(git -C ../source rev-parse --short HEAD)"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch --orphan "${DEPLOY_BRANCH}"
+          git clean -fdx
+          tar --exclude=.git -C ../source -cf - . | tar -xf - -C .
+          git add -A
+          git add -f apps/worker/wrangler.deploy.toml
+          git commit -m "chore: sync Pulseflare ${UPSTREAM_REF} (${upstream_sha}) for Cloudflare Builds"
+          git push --force origin "HEAD:${DEPLOY_BRANCH}"

@@ -126,4 +126,121 @@ describe('renderDeployWranglerConfig', () => {
     const rendered = readFileSync(outputPath, 'utf8')
     assert.match(rendered, /name = "pulseflare-\\"quoted\\""/)
   })
+
+  it('renders custom route and disables workers_dev when requested', () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'pulseflare-wrangler-'))
+    const sourcePath = join(tempDir, 'wrangler.toml')
+    const outputPath = join(tempDir, 'wrangler.deploy.toml')
+
+    writeFileSync(
+      sourcePath,
+      [
+        'name = "pulseflare-worker"',
+        'main = "src/index.ts"',
+        '',
+        '[triggers]',
+        'crons = ["* * * * *"]',
+        '',
+        '[[d1_databases]]',
+        'database_name = "pulseflare_d1"',
+        'database_id = "00000000-0000-0000-0000-000000000000"',
+        '',
+      ].join('\n')
+    )
+
+    renderDeployWranglerConfig({
+      sourcePath,
+      outputPath,
+      workerName: 'pulseflare-status',
+      databaseName: 'pulseflare-prod',
+      databaseId: '11111111-1111-1111-1111-111111111111',
+      routePattern: 'status.example.com/*',
+      routeZoneName: 'example.com',
+      disableWorkersDev: true,
+    })
+
+    const rendered = readFileSync(outputPath, 'utf8')
+
+    assert.match(rendered, /name = "pulseflare-status"\nworkers_dev = false\npreview_urls = false/)
+    assert.match(
+      rendered,
+      /\[\[routes\]\]\npattern = "status\.example\.com\/\*"\nzone_name = "example\.com"\n\n\[\[d1_databases\]\]/
+    )
+  })
+
+  it('rejects partial route configuration and newline injection in route fields', () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'pulseflare-wrangler-'))
+    const sourcePath = join(tempDir, 'wrangler.toml')
+    const outputPath = join(tempDir, 'wrangler.deploy.toml')
+
+    writeFileSync(
+      sourcePath,
+      [
+        'name = "pulseflare-worker"',
+        'main = "src/index.ts"',
+        '',
+        '[triggers]',
+        'crons = ["* * * * *"]',
+        '',
+        '[[d1_databases]]',
+        'database_name = "pulseflare_d1"',
+        'database_id = "00000000-0000-0000-0000-000000000000"',
+        '',
+      ].join('\n')
+    )
+
+    assert.throws(
+      () =>
+        renderDeployWranglerConfig({
+          sourcePath,
+          outputPath,
+          workerName: 'pulseflare-status',
+          databaseName: 'pulseflare-prod',
+          databaseId: '11111111-1111-1111-1111-111111111111',
+          routePattern: 'status.example.com/*',
+        }),
+      /routePattern and routeZoneName must both be provided together/
+    )
+
+    assert.throws(
+      () =>
+        renderDeployWranglerConfig({
+          sourcePath,
+          outputPath,
+          workerName: 'pulseflare-status',
+          databaseName: 'pulseflare-prod',
+          databaseId: '11111111-1111-1111-1111-111111111111',
+          routeZoneName: 'example.com',
+        }),
+      /routePattern and routeZoneName must both be provided together/
+    )
+
+    assert.throws(
+      () =>
+        renderDeployWranglerConfig({
+          sourcePath,
+          outputPath,
+          workerName: 'pulseflare-status',
+          databaseName: 'pulseflare-prod',
+          databaseId: '11111111-1111-1111-1111-111111111111',
+          routePattern: 'status.example.com/*\n[vars]',
+          routeZoneName: 'example.com',
+        }),
+      /routePattern must be a non-empty single-line string/
+    )
+
+    assert.throws(
+      () =>
+        renderDeployWranglerConfig({
+          sourcePath,
+          outputPath,
+          workerName: 'pulseflare-status',
+          databaseName: 'pulseflare-prod',
+          databaseId: '11111111-1111-1111-1111-111111111111',
+          routePattern: 'status.example.com/*',
+          routeZoneName: 'example.com\n[vars]',
+        }),
+      /routeZoneName must be a non-empty single-line string/
+    )
+  })
 })
