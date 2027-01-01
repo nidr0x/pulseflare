@@ -564,4 +564,47 @@ describe('worker routing', () => {
     expect(mcpPreflight.headers.get('access-control-allow-methods')).toBe('POST, OPTIONS')
     expect(mcpPreflight.headers.get('access-control-expose-headers')).toBe('mcp-protocol-version')
   })
+
+  it('emits weak ETags and returns 304 Not Modified for matching If-None-Match', async () => {
+    vi.stubGlobal('caches', { default: createMemoryCache() })
+    const pending: Promise<unknown>[] = []
+    const ctx = {
+      waitUntil(promise: Promise<unknown>) {
+        pending.push(promise)
+      },
+    } as unknown as ExecutionContext
+
+    const first = await worker.fetch(
+      new Request('https://example.com/api/public/summary'),
+      BOOTSTRAP_ENV as never,
+      ctx
+    )
+    expect(first.status).toBe(200)
+    const etag = first.headers.get('etag')
+    expect(etag).toMatch(/^W\/"[0-9a-f]{16}"$/)
+    await Promise.all(pending)
+
+    const notModified = await worker.fetch(
+      new Request('https://example.com/api/public/summary', {
+        headers: { 'if-none-match': etag! },
+      }),
+      BOOTSTRAP_ENV as never,
+      ctx
+    )
+    expect(notModified.status).toBe(304)
+    expect(notModified.headers.get('etag')).toBe(etag)
+    expect(notModified.headers.get('cache-control')).toContain('max-age=30')
+    expect(notModified.headers.get('access-control-allow-origin')).toBe('*')
+    await expect(notModified.text()).resolves.toBe('')
+
+    const mismatch = await worker.fetch(
+      new Request('https://example.com/api/public/summary', {
+        headers: { 'if-none-match': 'W/"0000000000000000"' },
+      }),
+      BOOTSTRAP_ENV as never,
+      ctx
+    )
+    expect(mismatch.status).toBe(200)
+    expect(mismatch.headers.get('etag')).toBe(etag)
+  })
 })

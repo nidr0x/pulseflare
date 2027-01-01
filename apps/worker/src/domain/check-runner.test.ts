@@ -462,4 +462,52 @@ describe('runConfiguredCheck', () => {
       reason: 'DNS query for missing.example.com (A) failed with status 3',
     })
   })
+
+  it('resolves secretHeaders into HTTP check headers and fails cleanly when missing', async () => {
+    const fetcher = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) => new Response('ok'))
+
+    const okResult = await runConfiguredCheck(
+      {
+        type: 'http',
+        url: 'https://api.example.com/private',
+        headers: { 'x-static': '1' },
+        secretHeaders: {
+          authorization: { secretName: 'API_TOKEN', prefix: 'Bearer ' },
+          'x-api-key': { secretName: 'API_KEY' },
+        },
+      },
+      fetcher,
+      undefined,
+      undefined,
+      undefined,
+      { API_TOKEN: 'tok-123', API_KEY: 'key-456' }
+    )
+    expect(okResult.status).toBe('up')
+    expect(fetcher.mock.calls[0]?.[1]?.headers).toEqual({
+      'x-static': '1',
+      authorization: 'Bearer tok-123',
+      'x-api-key': 'key-456',
+    })
+
+    const missingFetcher = vi.fn(async () => new Response('ok'))
+    const missingResult = await runConfiguredCheck(
+      {
+        type: 'http',
+        url: 'https://api.example.com/private',
+        secretHeaders: {
+          authorization: { secretName: 'MISSING_TOKEN', prefix: 'Bearer ' },
+        },
+      },
+      missingFetcher,
+      undefined,
+      undefined,
+      undefined,
+      {}
+    )
+    expect(missingResult).toMatchObject({
+      status: 'down',
+      reason: 'Missing check secret: MISSING_TOKEN',
+    })
+    expect(missingFetcher).not.toHaveBeenCalled()
+  })
 })

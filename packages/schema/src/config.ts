@@ -24,11 +24,17 @@ export type StatusDnsCheck = {
   probe?: StatusProbe
 }
 
+export type StatusSecretHeader = {
+  secretName: string
+  prefix?: string
+}
+
 export type StatusHttpCheck = {
   type: 'http'
   url: string
   method?: string
   headers?: Record<string, string>
+  secretHeaders?: Record<string, StatusSecretHeader>
   body?: string
   redirect?: 'follow' | 'manual'
   timeoutMs?: number
@@ -275,6 +281,22 @@ function assertStringRecord(value: unknown, label: string): asserts value is Rec
   }
 }
 
+function assertSecretHeadersRecord(
+  value: unknown,
+  label: string
+): asserts value is Record<string, StatusSecretHeader> {
+  assertRecord(value, label)
+
+  for (const [headerName, entry] of Object.entries(value)) {
+    assertNonEmptyString(headerName, `${label} header name`)
+    assertRecord(entry, `${label} ${headerName}`)
+    assertNonEmptyString(entry.secretName, `${label} ${headerName} secretName`)
+    if (entry.prefix !== undefined && typeof entry.prefix !== 'string') {
+      throw new Error(`Invalid ${label} ${headerName} prefix`)
+    }
+  }
+}
+
 function assertStatusProbe(value: unknown, label: string): asserts value is StatusProbe {
   assertRecord(value, label)
 
@@ -357,6 +379,13 @@ function assertStatusCheck(value: unknown, serviceId: string, index: number): as
 
     if (value.headers !== undefined) {
       assertStringRecord(value.headers, `service ${serviceId} check ${index} headers`)
+    }
+
+    if (value.secretHeaders !== undefined) {
+      assertSecretHeadersRecord(
+        value.secretHeaders,
+        `service ${serviceId} check ${index} secretHeaders`
+      )
     }
 
     if (value.expect !== undefined) {

@@ -113,7 +113,6 @@ The D1 schema starts with [`apps/worker/migrations/0001_initial.sql`](../apps/wo
 
 Later migrations add:
 
-- `check_results`
 - `daily_check_rollups`
 - `notification_outbox`
 - `scheduler_runs`
