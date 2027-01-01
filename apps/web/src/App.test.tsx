@@ -653,6 +653,38 @@ describe('App', () => {
     expect(html).not.toContain('Other service incident')
   })
 
+  it('renders the 90-day latency chart when latencyHistory contains samples', () => {
+    const html = renderToStaticMarkup(
+      <ServiceDetailPage
+        serviceId="api"
+        snapshot={{
+          ...EMPTY_STATUS_SNAPSHOT,
+          services: [
+            {
+              id: 'api',
+              name: 'Core API',
+              group: 'Platform',
+              status: 'operational',
+              uptimePercentage: 99.9,
+              latencyMs: 42,
+              history: ['up', 'up', 'up'],
+              historyDays: ['2026-04-23', '2026-04-24', '2026-04-25'],
+              latencyHistory: [30, 42, 60],
+              locations: [],
+              notes: 'Last checked 2026-04-25T08:00:00.000Z',
+            },
+          ],
+        }}
+      />
+    )
+
+    expect(html).toContain('Response time (90 days)')
+    expect(html).toContain('30 ms')
+    expect(html).toContain('44 ms')
+    expect(html).toContain('60 ms')
+    expect(html).toContain('latency-chart__line')
+  })
+
   it('renders a not-found state for an unknown service id', () => {
     const html = renderToStaticMarkup(
       <ServiceDetailPage loadState="ready" serviceId="missing" snapshot={EMPTY_STATUS_SNAPSHOT} />

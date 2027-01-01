@@ -28,6 +28,7 @@ type ServiceStatusRow = {
   failing_since: string | null
   failure_count: number
   recovery_count: number
+  last_heartbeat_at?: string | null
 }
 
 type ServiceRuntimeStateRow = {
@@ -37,6 +38,7 @@ type ServiceRuntimeStateRow = {
   failing_since: string | null
   failure_count: number | null
   recovery_count: number | null
+  last_heartbeat_at?: string | null
   open_incident_id: string | null
   open_incident_status: 'open' | null
   open_incident_latest_reason: string | null
@@ -94,6 +96,7 @@ async function listServiceRuntimeStates(database: D1Database): Promise<Map<strin
                service_status.failing_since,
                service_status.failure_count,
                service_status.recovery_count,
+               service_status.last_heartbeat_at,
                incidents.id AS open_incident_id,
                incidents.status AS open_incident_status,
                incidents.latest_reason AS open_incident_latest_reason,
@@ -119,6 +122,7 @@ async function listServiceRuntimeStates(database: D1Database): Promise<Map<strin
                 failing_since: row.failing_since,
                 failure_count: row.failure_count ?? 0,
                 recovery_count: row.recovery_count ?? 0,
+                last_heartbeat_at: row.last_heartbeat_at ?? null,
               },
         openIncident: row.open_incident_id
           ? {
@@ -181,14 +185,16 @@ function prepareDailyCheckRollup(
     downCount: number
     latencyMs: number | null
     latencyAt: string | null
+    latencySumMs: number
+    latencyCount: number
   }
 ): D1PreparedStatement {
   return database
     .prepare(
       `
         INSERT INTO daily_check_rollups (
-          service_id, day, location_label, up_count, down_count, last_latency_ms, last_latency_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+          service_id, day, location_label, up_count, down_count, last_latency_ms, last_latency_at, latency_sum_ms, latency_count
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(service_id, day, location_label) DO UPDATE SET
           up_count = daily_check_rollups.up_count + excluded.up_count,
           down_count = daily_check_rollups.down_count + excluded.down_count,
@@ -205,7 +211,9 @@ function prepareDailyCheckRollup(
                 OR excluded.last_latency_at >= daily_check_rollups.last_latency_at)
             THEN excluded.last_latency_at
             ELSE daily_check_rollups.last_latency_at
-          END
+          END,
+          latency_sum_ms = daily_check_rollups.latency_sum_ms + excluded.latency_sum_ms,
+          latency_count = daily_check_rollups.latency_count + excluded.latency_count
       `
     )
     .bind(
@@ -215,7 +223,9 @@ function prepareDailyCheckRollup(
       input.upCount,
       input.downCount,
       input.latencyMs,
-      input.latencyAt
+      input.latencyAt,
+      input.latencySumMs,
+      input.latencyCount
     )
 }
 
@@ -300,7 +310,9 @@ async function runConfiguredChecksConcurrently(
   remoteProbeToken?: string,
   onCheckFinished?: () => Promise<void>,
   logger: ObservabilityLogger = console,
-  checkSecrets: Record<string, string> = {}
+  checkSecrets: Record<string, string> = {},
+  lastHeartbeatByService: Map<string, string | null> = new Map(),
+  checkedAt?: string
 ): Promise<Array<{ service: StatusService; result: ServiceCheckSummary }>> {
   const checkResults = services.map((service) =>
     Array.from<CheckRunResult>({ length: service.checks.length })
@@ -321,14 +333,28 @@ async function runConfiguredChecksConcurrently(
 
       const task = tasks[index]
       try {
-        const result = await runConfiguredCheck(
-          task.check,
-          fetcher,
-          undefined,
-          remoteProbeUrl,
-          remoteProbeToken,
-          checkSecrets
-        )
+        const result =
+          task.check.type === 'heartbeat'
+            ? await runConfiguredCheck(
+                task.check,
+                fetcher,
+                undefined,
+                remoteProbeUrl,
+                remoteProbeToken,
+                checkSecrets,
+                {
+                  lastHeartbeatAt: lastHeartbeatByService.get(task.service.id) ?? null,
+                  checkedAt,
+                }
+              )
+            : await runConfiguredCheck(
+                task.check,
+                fetcher,
+                undefined,
+                remoteProbeUrl,
+                remoteProbeToken,
+                checkSecrets
+              )
         checkResults[task.serviceIndex][task.checkIndex] = result
 
         if (result.status === 'down') {
@@ -731,6 +757,12 @@ export async function runScheduledChecks(
         .map((name) => [name, getWorkerSecret(env, name)])
         .filter((entry): entry is [string, string] => typeof entry[1] === 'string')
     )
+    const lastHeartbeatByService = new Map<string, string | null>(
+      dueServices.map((service) => [
+        service.id,
+        runtimeStates.get(service.id)?.previousStatus?.last_heartbeat_at ?? null,
+      ])
+    )
     const serviceResults = await runConfiguredChecksConcurrently(
       dueServices,
       fetcher,
@@ -738,7 +770,9 @@ export async function runScheduledChecks(
       remoteProbeToken,
       () => leaseGuard.ensure(),
       logger,
-      checkSecrets
+      checkSecrets,
+      lastHeartbeatByService,
+      checkedAt
     )
 
     for (const { service, result } of serviceResults) {
@@ -823,6 +857,8 @@ export async function runScheduledChecks(
                 ? Math.round(counts.latencies.reduce((sum, value) => sum + value, 0) / counts.latencies.length)
                 : null,
             latencyAt: counts.latencies.length > 0 ? checkedAt : null,
+            latencySumMs: counts.latencies.reduce((sum, value) => sum + value, 0),
+            latencyCount: counts.latencies.length,
           })
         )
       }

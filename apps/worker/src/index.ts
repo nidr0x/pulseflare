@@ -1,4 +1,5 @@
 import { handleBootstrapInstall, handleTestNotification } from './routes/bootstrap'
+import { handleHeartbeatPing } from './routes/heartbeat'
 import { handleMcpRequest } from './routes/mcp'
 import { getWorkerAssets } from './config'
 import { getRuntimeConfig } from './install'
@@ -191,6 +192,17 @@ async function handleApiRequest(
     }
 
     return withCorsHeaders(await handleMcpRequest(request, env), MCP_CORS_OPTIONS)
+  }
+
+  const heartbeatMatch = pathname.match(/^\/api\/heartbeat\/([^/]+)$/)
+  if (heartbeatMatch?.[1]) {
+    let serviceId: string
+    try {
+      serviceId = decodeURIComponent(heartbeatMatch[1])
+    } catch {
+      return Response.json({ error: 'Not Found' }, { status: 404 })
+    }
+    return handleHeartbeatPing(request, env, serviceId)
   }
 
   const route = resolvePublicRoute(pathname)

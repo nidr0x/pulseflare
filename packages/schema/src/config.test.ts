@@ -792,4 +792,38 @@ describe('status config', () => {
       })
     ).toThrow(/prefix/i)
   })
+
+  it('validates heartbeat checks and exposeIncidentReason flags', () => {
+    const valid = parseStatusConfig({
+      site: { name: 'Acme Status' },
+      exposeIncidentReason: true,
+      services: [
+        {
+          id: 'backup',
+          name: 'Backup',
+          exposeIncidentReason: false,
+          checks: [{ type: 'heartbeat', maxAgeMinutes: 60, secretName: 'BACKUP_TOKEN' }],
+        },
+      ],
+      notifications: { providers: [] },
+      maintenances: [],
+    })
+    expect(valid.exposeIncidentReason).toBe(true)
+    expect(valid.services[0]?.exposeIncidentReason).toBe(false)
+
+    expect(() =>
+      parseStatusConfig({
+        site: { name: 'Acme Status' },
+        services: [
+          {
+            id: 'backup',
+            name: 'Backup',
+            checks: [{ type: 'heartbeat', maxAgeMinutes: 0 }],
+          },
+        ],
+        notifications: { providers: [] },
+        maintenances: [],
+      })
+    ).toThrow(/maxAgeMinutes/i)
+  })
 })

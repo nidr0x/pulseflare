@@ -104,6 +104,29 @@ export function ServiceDetailPage({
 
   const locations = service.locations ?? []
   const regionalChecksLabel = formatRegionalChecksLabel(service.historyDays?.at(-1), todayUtc)
+  const latencyHistory = service.latencyHistory ?? []
+  const latencyPoints = latencyHistory
+    .map((value, index) => (typeof value === 'number' ? { index, value } : null))
+    .filter((entry): entry is { index: number; value: number } => entry !== null)
+  const latencyStats =
+    latencyPoints.length > 0
+      ? (() => {
+          const values = latencyPoints.map((point) => point.value)
+          const min = Math.min(...values)
+          const max = Math.max(...values)
+          const avg = Math.round(values.reduce((sum, value) => sum + value, 0) / values.length)
+          const span = Math.max(1, max - min)
+          const maxIndex = Math.max(1, latencyHistory.length - 1)
+          const polyline = latencyPoints
+            .map((point) => {
+              const x = (point.index / maxIndex) * 360
+              const y = 72 - ((point.value - min) / span) * 64
+              return `${x.toFixed(1)},${y.toFixed(1)}`
+            })
+            .join(' ')
+          return { min, avg, max, polyline }
+        })()
+      : null
 
   return (
     <div className="page-stack">
@@ -147,6 +170,33 @@ export function ServiceDetailPage({
 
         <p className="service-row__notes">{service.notes}</p>
       </section>
+
+      {latencyStats ? (
+        <section className="panel">
+          <div className="section-heading">
+            <div>
+              <p className="eyebrow">Performance</p>
+              <h2>Response time (90 days)</h2>
+            </div>
+            <div className="latency-chart__stats">
+              <span>Min <strong>{latencyStats.min} ms</strong></span>
+              <span>Avg <strong>{latencyStats.avg} ms</strong></span>
+              <span>Max <strong>{latencyStats.max} ms</strong></span>
+            </div>
+          </div>
+          <div className="latency-chart">
+            <svg
+              aria-label={`90-day average response time: min ${latencyStats.min} ms, avg ${latencyStats.avg} ms, max ${latencyStats.max} ms`}
+              className="latency-chart__svg"
+              preserveAspectRatio="none"
+              role="img"
+              viewBox="0 0 360 80"
+            >
+              <polyline className="latency-chart__line" points={latencyStats.polyline} />
+            </svg>
+          </div>
+        </section>
+      ) : null}
 
       <section className="panel">
         <div className="section-heading">

@@ -307,7 +307,9 @@ async function runRemoteProbe(
         check,
         probe: check.probe,
       }),
-      signal: AbortSignal.timeout(check.timeoutMs ?? DEFAULT_REMOTE_PROBE_TIMEOUT_MS),
+      signal: AbortSignal.timeout(
+        ('timeoutMs' in check ? check.timeoutMs : undefined) ?? DEFAULT_REMOTE_PROBE_TIMEOUT_MS
+      ),
     })
 
     if (!response.ok) {
@@ -358,7 +360,8 @@ export async function runConfiguredCheck(
   tcpConnect?: TcpConnector,
   remoteProbeUrl?: string,
   remoteProbeToken?: string,
-  secrets: Record<string, string> = {}
+  secrets: Record<string, string> = {},
+  heartbeatContext?: { lastHeartbeatAt?: string | null; checkedAt?: string }
 ): Promise<CheckRunResult> {
   const locationLabel = getProbeLocationLabel(check)
   let effectiveCheck: StatusCheck = check
@@ -440,6 +443,35 @@ export async function runConfiguredCheck(
 
   if (effectiveCheck.type === 'dns') {
     return runDnsCheck(effectiveCheck, fetcher)
+  }
+
+  if (effectiveCheck.type === 'heartbeat') {
+    const lastHeartbeatAt = heartbeatContext?.lastHeartbeatAt
+    if (!lastHeartbeatAt) {
+      return {
+        status: 'down',
+        reason: 'No heartbeat received yet',
+        locationLabel: 'heartbeat',
+      }
+    }
+
+    const nowMs = Date.parse(heartbeatContext?.checkedAt ?? new Date().toISOString())
+    const lastMs = Date.parse(lastHeartbeatAt)
+    const ageMs = nowMs - lastMs
+
+    if (!Number.isFinite(lastMs) || ageMs > effectiveCheck.maxAgeMinutes * 60_000) {
+      return {
+        status: 'down',
+        reason: `Heartbeat overdue (last received ${lastHeartbeatAt})`,
+        locationLabel: 'heartbeat',
+      }
+    }
+
+    return {
+      status: 'up',
+      reason: `Heartbeat received ${Math.max(0, Math.round(ageMs / 60_000))}m ago`,
+      locationLabel: 'heartbeat',
+    }
   }
 
   const method = effectiveCheck.method ?? 'GET'
