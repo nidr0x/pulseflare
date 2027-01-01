@@ -299,7 +299,8 @@ async function runConfiguredChecksConcurrently(
   remoteProbeUrl?: string,
   remoteProbeToken?: string,
   onCheckFinished?: () => Promise<void>,
-  logger: ObservabilityLogger = console
+  logger: ObservabilityLogger = console,
+  checkSecrets: Record<string, string> = {}
 ): Promise<Array<{ service: StatusService; result: ServiceCheckSummary }>> {
   const checkResults = services.map((service) =>
     Array.from<CheckRunResult>({ length: service.checks.length })
@@ -320,7 +321,14 @@ async function runConfiguredChecksConcurrently(
 
       const task = tasks[index]
       try {
-        const result = await runConfiguredCheck(task.check, fetcher, undefined, remoteProbeUrl, remoteProbeToken)
+        const result = await runConfiguredCheck(
+          task.check,
+          fetcher,
+          undefined,
+          remoteProbeUrl,
+          remoteProbeToken,
+          checkSecrets
+        )
         checkResults[task.serviceIndex][task.checkIndex] = result
 
         if (result.status === 'down') {
@@ -708,13 +716,29 @@ export async function runScheduledChecks(
     }
 
     runStarted = true
+    const checkSecretNames = new Set<string>()
+    for (const service of dueServices) {
+      for (const check of service.checks) {
+        if (check.type === 'http' && check.secretHeaders) {
+          for (const spec of Object.values(check.secretHeaders)) {
+            checkSecretNames.add(spec.secretName)
+          }
+        }
+      }
+    }
+    const checkSecrets = Object.fromEntries(
+      [...checkSecretNames]
+        .map((name) => [name, getWorkerSecret(env, name)])
+        .filter((entry): entry is [string, string] => typeof entry[1] === 'string')
+    )
     const serviceResults = await runConfiguredChecksConcurrently(
       dueServices,
       fetcher,
       remoteProbeUrl,
       remoteProbeToken,
       () => leaseGuard.ensure(),
-      logger
+      logger,
+      checkSecrets
     )
 
     for (const { service, result } of serviceResults) {

@@ -716,4 +716,80 @@ describe('status config', () => {
       })
     ).toThrow(/invalid service dns-bad check 0 recordType/i)
   })
+
+  it('validates secretHeaders on HTTP checks', () => {
+    const valid = parseStatusConfig({
+      site: { name: 'Acme Status' },
+      services: [
+        {
+          id: 'api',
+          name: 'API',
+          checks: [
+            {
+              type: 'http',
+              url: 'https://api.example.com/health',
+              secretHeaders: {
+                authorization: { secretName: 'API_TOKEN', prefix: 'Bearer ' },
+                'x-api-key': { secretName: 'API_KEY' },
+              },
+            },
+          ],
+        },
+      ],
+      notifications: { providers: [] },
+      maintenances: [],
+    })
+    expect(valid.services[0]?.checks[0]).toMatchObject({
+      secretHeaders: {
+        authorization: { secretName: 'API_TOKEN', prefix: 'Bearer ' },
+        'x-api-key': { secretName: 'API_KEY' },
+      },
+    })
+
+    expect(() =>
+      parseStatusConfig({
+        site: { name: 'Acme Status' },
+        services: [
+          {
+            id: 'api',
+            name: 'API',
+            checks: [
+              {
+                type: 'http',
+                url: 'https://api.example.com/health',
+                secretHeaders: {
+                  authorization: { secretName: '' },
+                },
+              },
+            ],
+          },
+        ],
+        notifications: { providers: [] },
+        maintenances: [],
+      })
+    ).toThrow(/secretName/i)
+
+    expect(() =>
+      parseStatusConfig({
+        site: { name: 'Acme Status' },
+        services: [
+          {
+            id: 'api',
+            name: 'API',
+            checks: [
+              {
+                type: 'http',
+                url: 'https://api.example.com/health',
+                secretHeaders: {
+                  authorization: { secretName: 'API_TOKEN', prefix: 123 },
+                },
+              },
+            ],
+          },
+        ],
+        notifications: { providers: [] },
+        maintenances: [],
+      })
+    ).toThrow(/prefix/i)
+  })
 })

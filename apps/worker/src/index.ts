@@ -97,6 +97,53 @@ const MCP_CORS_OPTIONS = {
   exposeHeaders: 'mcp-protocol-version',
 } as const
 
+async function computeWeakEtag(body: ArrayBuffer): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', body))
+  let hex = ''
+  for (let index = 0; index < 8; index += 1) {
+    hex += digest[index]!.toString(16).padStart(2, '0')
+  }
+  return `W/"${hex}"`
+}
+
+function stripWeakPrefix(value: string): string {
+  return value.startsWith('W/') ? value.slice(2) : value
+}
+
+function ifNoneMatchMatches(headerValue: string | null, etag: string | null): boolean {
+  if (!headerValue || !etag) {
+    return false
+  }
+
+  const trimmed = headerValue.trim()
+  if (trimmed === '*') {
+    return true
+  }
+
+  const normalizedEtag = stripWeakPrefix(etag.trim())
+  return trimmed
+    .split(',')
+    .map((token) => token.trim())
+    .some((token) => token.length > 0 && stripWeakPrefix(token) === normalizedEtag)
+}
+
+function asNotModifiedResponse(response: Response): Response {
+  const headers = new Headers()
+  for (const name of ['etag', 'cache-control', 'vary']) {
+    const value = response.headers.get(name)
+    if (value) {
+      headers.set(name, value)
+    }
+  }
+  for (const [name, value] of response.headers.entries()) {
+    if (name.startsWith('access-control-')) {
+      headers.set(name, value)
+    }
+  }
+
+  return new Response(null, { status: 304, headers })
+}
+
 function asHeadResponse(response: Response): Response {
   return new Response(null, {
     status: response.status,
@@ -174,20 +221,47 @@ async function handleApiRequest(
     const cached = await readFromEdgeCache(cache, cacheKey)
 
     if (cached) {
-      const response = request.method === 'HEAD' ? asHeadResponse(cached) : cached
-      return isPublicCorsRoute ? withCorsHeaders(response, PUBLIC_CORS_OPTIONS) : response
+      const responseWithCors = isPublicCorsRoute
+        ? withCorsHeaders(cached, PUBLIC_CORS_OPTIONS)
+        : cached
+      if (ifNoneMatchMatches(request.headers.get('if-none-match'), cached.headers.get('etag'))) {
+        return asNotModifiedResponse(responseWithCors)
+      }
+      return request.method === 'HEAD' ? asHeadResponse(responseWithCors) : responseWithCors
     }
   }
 
   const response = await route.handler(env)
 
+  if (route.cache && response.ok) {
+    const body = await response.arrayBuffer()
+    const etag = await computeWeakEtag(body)
+    const headers = new Headers(response.headers)
+    headers.set('etag', etag)
+    const responseWithEtag = new Response(body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    })
+
+    if (cache && cacheKey) {
+      storeInEdgeCache(cache, ctx, cacheKey, responseWithEtag)
+    }
+
+    const responseWithCors = isPublicCorsRoute
+      ? withCorsHeaders(responseWithEtag, PUBLIC_CORS_OPTIONS)
+      : responseWithEtag
+
+    if (ifNoneMatchMatches(request.headers.get('if-none-match'), etag)) {
+      return asNotModifiedResponse(responseWithCors)
+    }
+
+    return request.method === 'HEAD' ? asHeadResponse(responseWithCors) : responseWithCors
+  }
+
   if (request.method === 'HEAD') {
     const headResponse = asHeadResponse(response)
     return isPublicCorsRoute ? withCorsHeaders(headResponse, PUBLIC_CORS_OPTIONS) : headResponse
-  }
-
-  if (cache && cacheKey && response.ok) {
-    storeInEdgeCache(cache, ctx, cacheKey, response)
   }
 
   return isPublicCorsRoute ? withCorsHeaders(response, PUBLIC_CORS_OPTIONS) : response

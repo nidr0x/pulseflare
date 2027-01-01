@@ -109,9 +109,6 @@ describe('scheduler lifecycle (real migrations)', () => {
       expect(run.started_at).toBe(checkedAt)
       expect(run.finished_at).toBe(finishedAt)
       expect(Date.parse(run.finished_at)).toBeGreaterThan(Date.parse(run.started_at))
-      expect(raw.prepare('SELECT COUNT(*) AS count FROM check_results').get()).toMatchObject({
-        count: 0,
-      })
       expect(raw.prepare('SELECT updated_at FROM snapshot_state').get()).toMatchObject({
         updated_at: checkedAt,
       })
@@ -307,11 +304,6 @@ describe('scheduler lifecycle (real migrations)', () => {
         'INSERT INTO services (id, name, service_group, sort_order, is_active) VALUES (?, ?, NULL, 0, 1)'
       )
       .run('legacy', 'Legacy')
-    raw
-      .prepare(
-        'INSERT INTO check_results (id, service_id, recorded_at, status, reason, location_label) VALUES (?, ?, ?, ?, ?, ?)'
-      )
-      .run(crypto.randomUUID(), 'legacy', staleAt, 'up', 'legacy check', 'default')
     raw
       .prepare(
         'INSERT INTO daily_check_rollups (service_id, day, location_label, up_count, down_count) VALUES (?, ?, ?, ?, ?)'

@@ -1,4 +1,4 @@
-import type { StatusCheck, StatusDnsCheck } from '@pulseflare/schema'
+import type { StatusCheck, StatusDnsCheck, StatusHttpCheck } from '@pulseflare/schema'
 
 export type CheckRunResult = {
   status: 'up' | 'down'
@@ -335,17 +335,49 @@ async function runRemoteProbe(
   }
 }
 
+function resolveHttpCheckHeaders(
+  check: StatusHttpCheck,
+  secrets: Record<string, string>
+): { ok: true; headers?: Record<string, string> } | { ok: false; reason: string } {
+  const merged: Record<string, string> = { ...(check.headers ?? {}) }
+
+  for (const [headerName, spec] of Object.entries(check.secretHeaders ?? {})) {
+    const secretValue = secrets[spec.secretName]
+    if (!secretValue) {
+      return { ok: false, reason: `Missing check secret: ${spec.secretName}` }
+    }
+    merged[headerName] = `${spec.prefix ?? ''}${secretValue}`
+  }
+
+  return { ok: true, headers: Object.keys(merged).length > 0 ? merged : undefined }
+}
+
 export async function runConfiguredCheck(
   check: StatusCheck,
   fetcher: Fetcher = globalThis.fetch,
   tcpConnect?: TcpConnector,
   remoteProbeUrl?: string,
-  remoteProbeToken?: string
+  remoteProbeToken?: string,
+  secrets: Record<string, string> = {}
 ): Promise<CheckRunResult> {
   const locationLabel = getProbeLocationLabel(check)
+  let effectiveCheck: StatusCheck = check
 
-  if (check.probe?.kind === 'proxy') {
-    if (!check.probe.target || !isRemoteProbeUrl(check.probe.target) || !isSecureRemoteProbeUrl(check.probe.target)) {
+  if (check.type === 'http' && check.secretHeaders) {
+    const resolved = resolveHttpCheckHeaders(check, secrets)
+    if (!resolved.ok) {
+      return withLocationLabel({ status: 'down', reason: resolved.reason }, locationLabel)
+    }
+    const { secretHeaders: _secretHeaders, ...rest } = check
+    effectiveCheck = { ...rest, ...(resolved.headers ? { headers: resolved.headers } : {}) }
+  }
+
+  if (effectiveCheck.probe?.kind === 'proxy') {
+    if (
+      !effectiveCheck.probe.target ||
+      !isRemoteProbeUrl(effectiveCheck.probe.target) ||
+      !isSecureRemoteProbeUrl(effectiveCheck.probe.target)
+    ) {
       return withLocationLabel(
         {
           status: 'down',
@@ -356,17 +388,17 @@ export async function runConfiguredCheck(
     }
 
     return withLocationLabel(
-      await runRemoteProbe(check, check.probe.target, fetcher, remoteProbeToken),
+      await runRemoteProbe(effectiveCheck, effectiveCheck.probe.target, fetcher, remoteProbeToken),
       locationLabel
     )
   }
 
-  if (check.probe?.kind === 'region') {
+  if (effectiveCheck.probe?.kind === 'region') {
     if (!remoteProbeUrl) {
       return withLocationLabel(
         {
           status: 'down',
-          reason: `No shared remote probe endpoint configured for region probe ${check.probe.target ?? 'unknown'}`,
+          reason: `No shared remote probe endpoint configured for region probe ${effectiveCheck.probe.target ?? 'unknown'}`,
         },
         locationLabel
       )
@@ -386,46 +418,53 @@ export async function runConfiguredCheck(
       return withLocationLabel(
         {
           status: 'down',
-          reason: `No shared remote probe token configured for region probe ${check.probe.target ?? 'unknown'}`,
+          reason: `No shared remote probe token configured for region probe ${effectiveCheck.probe.target ?? 'unknown'}`,
         },
         locationLabel
       )
     }
 
-    return withLocationLabel(await runRemoteProbe(check, remoteProbeUrl, fetcher, remoteProbeToken), locationLabel)
+    return withLocationLabel(
+      await runRemoteProbe(effectiveCheck, remoteProbeUrl, fetcher, remoteProbeToken),
+      locationLabel
+    )
   }
 
-  if (check.type === 'tcp') {
-    return runTcpCheck(check.target, check.timeoutMs, tcpConnect ?? (await getDefaultTcpConnector()))
+  if (effectiveCheck.type === 'tcp') {
+    return runTcpCheck(
+      effectiveCheck.target,
+      effectiveCheck.timeoutMs,
+      tcpConnect ?? (await getDefaultTcpConnector())
+    )
   }
 
-  if (check.type === 'dns') {
-    return runDnsCheck(check, fetcher)
+  if (effectiveCheck.type === 'dns') {
+    return runDnsCheck(effectiveCheck, fetcher)
   }
 
-  const method = check.method ?? 'GET'
+  const method = effectiveCheck.method ?? 'GET'
   const startedAt = Date.now()
 
   try {
-    const response = await fetcher(check.url, {
+    const response = await fetcher(effectiveCheck.url, {
       method,
-      headers: check.headers,
-      body: check.body,
-      ...(check.redirect ? { redirect: check.redirect } : {}),
-      signal: AbortSignal.timeout(check.timeoutMs ?? DEFAULT_HTTP_CHECK_TIMEOUT_MS),
+      headers: effectiveCheck.headers,
+      body: effectiveCheck.body,
+      ...(effectiveCheck.redirect ? { redirect: effectiveCheck.redirect } : {}),
+      signal: AbortSignal.timeout(effectiveCheck.timeoutMs ?? DEFAULT_HTTP_CHECK_TIMEOUT_MS),
     })
     const latencyMs = Date.now() - startedAt
 
-    if (check.expect?.status && !check.expect.status.includes(response.status)) {
+    if (effectiveCheck.expect?.status && !effectiveCheck.expect.status.includes(response.status)) {
       await response.body?.cancel().catch(() => undefined)
       return {
         status: 'down',
-        reason: `Expected HTTP status ${formatExpectedStatuses(check.expect.status)} but received ${response.status}`,
+        reason: `Expected HTTP status ${formatExpectedStatuses(effectiveCheck.expect.status)} but received ${response.status}`,
         latencyMs,
       }
     }
 
-    if (!check.expect?.status && (response.status < 200 || response.status >= 300)) {
+    if (!effectiveCheck.expect?.status && (response.status < 200 || response.status >= 300)) {
       await response.body?.cancel().catch(() => undefined)
       return {
         status: 'down',
@@ -434,7 +473,7 @@ export async function runConfiguredCheck(
       }
     }
 
-    const expectedHeaders = Object.entries(check.expect?.headers ?? {})
+    const expectedHeaders = Object.entries(effectiveCheck.expect?.headers ?? {})
     for (const [headerName, expectedValue] of expectedHeaders) {
       const actualValue = response.headers.get(headerName)
       if (actualValue?.trim() !== expectedValue.trim()) {
@@ -447,10 +486,10 @@ export async function runConfiguredCheck(
       }
     }
 
-    const expectedJsonEntries = Object.entries(check.expect?.json ?? {})
+    const expectedJsonEntries = Object.entries(effectiveCheck.expect?.json ?? {})
     const bodyExpectations = [
-      ...(check.expect?.bodyIncludes ?? []),
-      ...(check.expect?.bodyExcludes ?? []),
+      ...(effectiveCheck.expect?.bodyIncludes ?? []),
+      ...(effectiveCheck.expect?.bodyExcludes ?? []),
     ]
     let bodyText = ''
     if (bodyExpectations.length > 0 || expectedJsonEntries.length > 0) {
@@ -459,7 +498,7 @@ export async function runConfiguredCheck(
       await response.body?.cancel().catch(() => undefined)
     }
 
-    for (const expectedText of check.expect?.bodyIncludes ?? []) {
+    for (const expectedText of effectiveCheck.expect?.bodyIncludes ?? []) {
       if (!bodyText.includes(expectedText)) {
         return {
           status: 'down',
@@ -469,7 +508,7 @@ export async function runConfiguredCheck(
       }
     }
 
-    for (const excludedText of check.expect?.bodyExcludes ?? []) {
+    for (const excludedText of effectiveCheck.expect?.bodyExcludes ?? []) {
       if (bodyText.includes(excludedText)) {
         return {
           status: 'down',
@@ -505,13 +544,13 @@ export async function runConfiguredCheck(
 
     return {
       status: 'up',
-      reason: `${method} ${check.url} -> ${response.status}`,
+      reason: `${method} ${effectiveCheck.url} -> ${response.status}`,
       latencyMs,
     }
   } catch (error) {
     return {
       status: 'down',
-      reason: error instanceof Error ? error.message : `Request failed for ${check.url}`,
+      reason: error instanceof Error ? error.message : `Request failed for ${effectiveCheck.url}`,
     }
   }
 }
