@@ -609,4 +609,62 @@ describe('notification engine', () => {
       durationMs: '450000',
     })
   })
+
+  it('marks permanent 4xx notification errors as failed immediately', async () => {
+    const { database, runs } = createFakeDatabase([
+      {
+        id: 'outbox-404',
+        provider_id: 'ops',
+        event: 'incident_opened',
+        incident_id: 'incident-1',
+        service_id: 'api',
+        payload_json: JSON.stringify({
+          event: 'incident_opened',
+          incidentId: 'incident-1',
+          serviceId: 'api',
+          reason: 'API failed',
+          occurredAt: '2026-04-25T08:00:00.000Z',
+          status: 'open',
+        }),
+        attempts: 0,
+      },
+    ])
+    const fetcher = vi.fn(async () => new Response(null, { status: 404 }))
+
+    await dispatchPendingNotifications(database, config, fetcher, new Date('2026-04-25T08:01:00.000Z'))
+
+    const failureUpdate = runs.find((args) => args[0] === 'failed' || args[0] === 'retrying')
+    expect(failureUpdate?.[0]).toBe('failed')
+    expect(failureUpdate?.[1]).toBe(1)
+  })
+
+  it('keeps retrying transient 408, 429, and 500 notification errors', async () => {
+    for (const status of [408, 429, 500]) {
+      const { database, runs } = createFakeDatabase([
+        {
+          id: `outbox-${status}`,
+          provider_id: 'ops',
+          event: 'incident_opened',
+          incident_id: 'incident-1',
+          service_id: 'api',
+          payload_json: JSON.stringify({
+            event: 'incident_opened',
+            incidentId: 'incident-1',
+            serviceId: 'api',
+            reason: 'API failed',
+            occurredAt: '2026-04-25T08:00:00.000Z',
+            status: 'open',
+          }),
+          attempts: 0,
+        },
+      ])
+      const fetcher = vi.fn(async () => new Response(null, { status }))
+
+      await dispatchPendingNotifications(database, config, fetcher, new Date('2026-04-25T08:01:00.000Z'))
+
+      const failureUpdate = runs.find((args) => args[0] === 'failed' || args[0] === 'retrying')
+      expect(failureUpdate?.[0]).toBe('retrying')
+      expect(failureUpdate?.[1]).toBe(1)
+    }
+  })
 })

@@ -17,10 +17,9 @@ Pulseflare stays small: config in code, status data in D1, and deployment throug
 - Add `site.brand.accentColor`, `site.brand.theme`, and footer links to the Atom feed and global badge.
 - Add reference remote probe Worker in `examples/remote-probe/`.
 - Expand service detail view (`/services/:id`) with per-service incidents and copyable badge snippets.
+- Filter `/incidents` by status and impact.
 
 ## Near term
-
-- Filter `/incidents` by status and impact.
 
 ## Later
 

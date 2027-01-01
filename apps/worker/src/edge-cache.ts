@@ -45,14 +45,21 @@ export function storeInEdgeCache(
  * empty snapshot for up to the cache TTL. Cache deletes are same-colo only;
  * other colos age out naturally over the TTL window.
  */
-export async function purgePublicRouteCache(origin: string): Promise<void> {
+export async function purgePublicRouteCache(
+  origin: string,
+  serviceIds: string[] = []
+): Promise<void> {
   const cache = getDefaultCache()
 
   if (!cache) {
     return
   }
 
-  const deletes = PUBLIC_CACHEABLE_ROUTES.map((pathname) =>
+  const paths = [
+    ...PUBLIC_CACHEABLE_ROUTES,
+    ...serviceIds.map((serviceId) => `/api/public/badge/${encodeURIComponent(serviceId)}.svg`),
+  ]
+  const deletes = paths.map((pathname) =>
     cache.delete(new Request(`${origin}${pathname}`, { method: 'GET' })).catch(() => undefined)
   )
 

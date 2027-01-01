@@ -455,8 +455,10 @@ describe('worker routing', () => {
         'https://example.com/api/public/maintenance',
         'https://example.com/api/public/feed.xml',
         'https://example.com/api/public/badge.svg',
+        'https://example.com/api/public/badge/api.svg',
       ])
     )
+    expect(response.headers.get('access-control-allow-origin')).toBeNull()
     await expect(cache.match(new Request('https://example.com/api/public/summary'))).resolves.toBeUndefined()
   })
 
@@ -523,6 +525,7 @@ describe('worker routing', () => {
     )
 
     expect(response.status).toBe(200)
+    expect(response.headers.get('access-control-allow-origin')).toBe('*')
     expect(response.headers.get('content-security-policy')).toContain("default-src 'self'")
     expect(response.headers.get('x-content-type-options')).toBe('nosniff')
     expect(response.headers.get('mcp-protocol-version')).toBe('2025-06-18')
@@ -532,5 +535,33 @@ describe('worker routing', () => {
       result: {},
     })
     expect(assetsFetchCount).toBe(0)
+  })
+
+  it('handles CORS preflight on public API and MCP routes', async () => {
+    const publicPreflight = await worker.fetch(
+      new Request('https://example.com/api/public/summary', { method: 'OPTIONS' }),
+      BOOTSTRAP_ENV as never,
+      {} as ExecutionContext
+    )
+    expect(publicPreflight.status).toBe(204)
+    expect(publicPreflight.headers.get('access-control-allow-origin')).toBe('*')
+    expect(publicPreflight.headers.get('access-control-allow-methods')).toBe('GET, HEAD, OPTIONS')
+
+    const publicResponse = await worker.fetch(
+      new Request('https://example.com/api/public/summary'),
+      BOOTSTRAP_ENV as never,
+      {} as ExecutionContext
+    )
+    expect(publicResponse.headers.get('access-control-allow-origin')).toBe('*')
+
+    const mcpPreflight = await worker.fetch(
+      new Request('https://example.com/api/mcp', { method: 'OPTIONS' }),
+      BOOTSTRAP_ENV as never,
+      {} as ExecutionContext
+    )
+    expect(mcpPreflight.status).toBe(204)
+    expect(mcpPreflight.headers.get('access-control-allow-origin')).toBe('*')
+    expect(mcpPreflight.headers.get('access-control-allow-methods')).toBe('POST, OPTIONS')
+    expect(mcpPreflight.headers.get('access-control-expose-headers')).toBe('mcp-protocol-version')
   })
 })

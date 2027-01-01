@@ -102,6 +102,7 @@ jobs:
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       PULSEFLARE_BOOTSTRAP_TOKEN: ${{ secrets.PULSEFLARE_BOOTSTRAP_TOKEN }}
       PULSEFLARE_REMOTE_PROBE_TOKEN: ${{ secrets.PULSEFLARE_REMOTE_PROBE_TOKEN }}
+      PULSEFLARE_MCP_TOKEN: ${{ secrets.PULSEFLARE_MCP_TOKEN }}
       PULSEFLARE_WORKER_NAME: ${{ vars.PULSEFLARE_WORKER_NAME }}
       PULSEFLARE_D1_NAME: ${{ vars.PULSEFLARE_D1_NAME }}
       PULSEFLARE_CHECK_CRON: ${{ vars.PULSEFLARE_CHECK_CRON }}
@@ -182,6 +183,10 @@ jobs:
       - name: Configure remote probe secret
         if: env.PULSEFLARE_REMOTE_PROBE_TOKEN != ''
         run: printf '%s' "$PULSEFLARE_REMOTE_PROBE_TOKEN" | npx wrangler secret put PULSEFLARE_REMOTE_PROBE_TOKEN --config apps/worker/wrangler.deploy.toml
+
+      - name: Configure MCP secret
+        if: env.PULSEFLARE_MCP_TOKEN != ''
+        run: printf '%s' "$PULSEFLARE_MCP_TOKEN" | npx wrangler secret put PULSEFLARE_MCP_TOKEN --config apps/worker/wrangler.deploy.toml
 
       - name: Verify live deployment
         run: node .github/scripts/smoke-test.mjs

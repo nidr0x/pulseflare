@@ -9,6 +9,7 @@ type ProbeRequest = {
     method?: string
     headers?: Record<string, string>
     body?: string
+    redirect?: 'follow' | 'manual'
     timeoutMs?: number
     expect?: {
       status?: number[]
@@ -113,6 +114,7 @@ async function runHttpProbe(check: NonNullable<ProbeRequest['check']>): Promise<
       method,
       headers: check.headers,
       body: check.body,
+      ...(check.redirect ? { redirect: check.redirect } : {}),
       signal: AbortSignal.timeout(check.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS),
     })
     const latencyMs = Date.now() - startedAt

@@ -43,6 +43,8 @@ const READ_ONLY_TOOL_ANNOTATIONS = {
 
 const DEFAULT_INCIDENT_LIMIT = 20
 const MAX_INCIDENT_LIMIT = 50
+const MAX_MCP_BODY_BYTES = 64 * 1024
+const MAX_MCP_BATCH_SIZE = 10
 const SERVICE_RESOURCE_PREFIX = 'pulseflare://services/'
 
 type JsonRpcId = string | number | null
@@ -663,9 +665,31 @@ export async function handleMcpRequest(
     )
   }
 
+  const contentLength = Number(request.headers.get('content-length'))
+  if (Number.isFinite(contentLength) && contentLength > MAX_MCP_BODY_BYTES) {
+    return Response.json(
+      { error: 'Payload Too Large' },
+      {
+        status: 413,
+        headers: { 'cache-control': 'no-store' },
+      }
+    )
+  }
+
+  const rawBody = await request.text()
+  if (new TextEncoder().encode(rawBody).byteLength > MAX_MCP_BODY_BYTES) {
+    return Response.json(
+      { error: 'Payload Too Large' },
+      {
+        status: 413,
+        headers: { 'cache-control': 'no-store' },
+      }
+    )
+  }
+
   let payload: unknown
   try {
-    payload = await request.json()
+    payload = JSON.parse(rawBody)
   } catch {
     return Response.json(jsonRpcError(null, JSON_RPC_PARSE_ERROR, 'Parse error'), {
       status: 400,
@@ -679,6 +703,20 @@ export async function handleMcpRequest(
       status: 400,
       headers: { 'cache-control': 'no-store' },
     })
+  }
+
+  if (Array.isArray(payload) && payload.length > MAX_MCP_BATCH_SIZE) {
+    return Response.json(
+      jsonRpcError(
+        null,
+        JSON_RPC_INVALID_REQUEST,
+        `Batch size exceeds maximum of ${MAX_MCP_BATCH_SIZE} requests`
+      ),
+      {
+        status: 400,
+        headers: { 'cache-control': 'no-store' },
+      }
+    )
   }
 
   if (!Array.isArray(payload) && !isRecord(payload)) {
