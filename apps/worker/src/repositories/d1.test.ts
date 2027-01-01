@@ -227,6 +227,7 @@ describe('getPublicServiceHistory', () => {
       uptimePercentage: 80,
       history: ['up', 'degraded'],
       historyDays: ['2026-04-24', '2026-04-25'],
+      latencyHistory: [34, 38],
       locations: [
         { label: 'fra', uptimePercentage: 100, history: ['up'], latencyMs: 31 },
         { label: 'iad', uptimePercentage: 66.67, history: ['degraded'], latencyMs: 45 },

@@ -133,6 +133,11 @@ function assertSchemaShape(scenario) {
   assert.ok(leaseColumns.includes('last_pruned_at'))
   const snapshotStateColumns = query(scenario, "PRAGMA table_info('snapshot_state')").map((row) => row.name)
   assert.deepEqual(snapshotStateColumns, ['id', 'updated_at', 'payload_json'])
+  const rollupColumns = query(scenario, "PRAGMA table_info('daily_check_rollups')").map((row) => row.name)
+  assert.ok(rollupColumns.includes('latency_sum_ms'))
+  assert.ok(rollupColumns.includes('latency_count'))
+  const statusColumns = query(scenario, "PRAGMA table_info('service_status')").map((row) => row.name)
+  assert.ok(statusColumns.includes('last_heartbeat_at'))
 
   const indexNames = query(scenario, "SELECT name FROM sqlite_master WHERE type = 'index'").map((row) => row.name)
   assert.ok(indexNames.includes('incidents_one_open_per_service_idx'))
@@ -159,6 +164,8 @@ const allMigrations = [
   '0008_drop_latency_points.sql',
   '0009_optimize_d1_writes.sql',
   '0010_drop_check_results.sql',
+  '0011_daily_latency_averages.sql',
+  '0012_heartbeat_state.sql',
 ]
 
 describe('D1 migrations', () => {
@@ -219,6 +226,8 @@ describe('D1 migrations', () => {
         '0008_drop_latency_points.sql',
         '0009_optimize_d1_writes.sql',
         '0010_drop_check_results.sql',
+        '0011_daily_latency_averages.sql',
+        '0012_heartbeat_state.sql',
       ])
       applyMigrations(scenario)
 

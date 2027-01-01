@@ -40,6 +40,7 @@ export type ServiceRecord = {
   latencyMs: number | null
   history: UptimeWindowState[]
   historyDays?: string[]
+  latencyHistory?: Array<number | null>
   locations: ServiceLocationRecord[]
   notes: string
 }

@@ -42,6 +42,7 @@ export type PublicServicePayload = {
   latencyMs: number | null
   history: Array<'up' | 'degraded' | 'down' | 'unknown'>
   historyDays: string[]
+  latencyHistory: Array<number | null>
   locations: PublicServiceHistoryRecord['locations']
   notes: string
 }
@@ -309,6 +310,8 @@ function buildServicePayload(
     latencyMs,
     history: historyRecord?.history ?? Array.from({ length: HISTORY_WINDOW_DAYS }, () => 'unknown' as const),
     historyDays: historyRecord?.historyDays ?? getHistoryDays(now, HISTORY_WINDOW_DAYS),
+    latencyHistory:
+      historyRecord?.latencyHistory ?? Array.from({ length: HISTORY_WINDOW_DAYS }, () => null),
     locations: historyRecord?.locations ?? [],
     notes: getServiceNotes(service, status, statusRecord?.checkedAt, stale),
   }
@@ -486,11 +489,25 @@ export async function handlePublicServices(env: unknown, now = new Date()): Prom
   return publicJson({ services: await getPublicServicesData(env, now) })
 }
 
+function sanitizePublicReason(value: string | null | undefined): string | null {
+  if (!value) {
+    return null
+  }
+
+  const normalized = value.replace(/\s+/g, ' ').trim()
+  return normalized.length > 0 ? normalized.slice(0, 240) : null
+}
+
 function buildIncidentPayload(
-  incidents: Awaited<ReturnType<typeof listPublicIncidents>>
+  incidents: Awaited<ReturnType<typeof listPublicIncidents>>,
+  config?: StatusConfig
 ): PublicIncidentPayload[] {
   return incidents.map((incident) => {
     const resolved = incident.status === 'resolved'
+    const serviceConfig = config?.services.find((service) => service.id === incident.serviceId)
+    const exposeReason =
+      serviceConfig?.exposeIncidentReason ?? config?.exposeIncidentReason ?? false
+    const sanitizedReason = exposeReason ? sanitizePublicReason(incident.latestReason) : null
 
     return {
       id: incident.id,
@@ -501,7 +518,7 @@ function buildIncidentPayload(
       resolvedAt: incident.resolvedAt ?? undefined,
       summary: resolved
         ? `${incident.serviceName} has recovered.`
-        : `${incident.serviceName} is experiencing an issue.`,
+        : (sanitizedReason ?? `${incident.serviceName} is experiencing an issue.`),
       services: [incident.serviceId],
     }
   })
@@ -526,7 +543,7 @@ export async function getPublicIncidentsData(
   return {
     product: buildPublicProduct(config),
     services: config.services.map(({ id, name }) => ({ id, name })),
-    incidents: buildIncidentPayload(incidents),
+    incidents: buildIncidentPayload(incidents, config),
     maintenance,
   }
 }
@@ -651,7 +668,7 @@ export async function getPublicSnapshotData(
     product: buildPublicProduct(config),
     summary: buildSummaryPayload(config, summaryStatuses, now, degradedCount),
     services,
-    incidents: buildIncidentPayload(incidents),
+    incidents: buildIncidentPayload(incidents, config),
     maintenance: buildMaintenancePayload(config, now),
   }
 }
@@ -769,7 +786,7 @@ export async function handlePublicFeed(env: unknown, now = new Date()): Promise<
 
   const siteUrl = config.site.url && isSafePublicReference(config.site.url) ? config.site.url : undefined
   const feedId = siteUrl ?? 'urn:pulseflare:status'
-  const incidentEntries = buildIncidentPayload(incidents).map((incident) => ({
+  const incidentEntries = buildIncidentPayload(incidents, config).map((incident) => ({
     id: `urn:pulseflare:incident:${incident.id}`,
     title: `[${incident.status.toUpperCase()}] ${incident.title}`,
     updated: incident.resolvedAt ?? incident.startedAt,

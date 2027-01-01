@@ -49,7 +49,14 @@ export type StatusTcpCheck = {
   probe?: StatusProbe
 }
 
-export type StatusCheck = StatusHttpCheck | StatusTcpCheck | StatusDnsCheck
+export type StatusHeartbeatCheck = {
+  type: 'heartbeat'
+  maxAgeMinutes: number
+  secretName?: string
+  probe?: StatusProbe
+}
+
+export type StatusCheck = StatusHttpCheck | StatusTcpCheck | StatusDnsCheck | StatusHeartbeatCheck
 
 export type StatusSiteTheme = 'auto' | 'light' | 'dark'
 
@@ -83,6 +90,7 @@ export type StatusService = {
   recoveryThreshold?: number
   degradedThresholdMs?: number
   intervalMinutes?: number
+  exposeIncidentReason?: boolean
   checks: StatusCheck[]
 }
 
@@ -167,6 +175,7 @@ export type StatusConfig = {
   maintenances: StatusMaintenance[]
   staleAfterMinutes?: number
   retentionDays?: number
+  exposeIncidentReason?: boolean
 }
 
 export function defineStatusConfig<const T extends StatusConfig>(config: T): T {
@@ -431,6 +440,16 @@ function assertStatusCheck(value: unknown, serviceId: string, index: number): as
 
     if (value.expectIncludes !== undefined) {
       assertStringArray(value.expectIncludes, `service ${serviceId} check ${index} expectIncludes`)
+    }
+
+    return
+  }
+
+  if (value.type === 'heartbeat') {
+    assertPositiveInteger(value.maxAgeMinutes, `service ${serviceId} check ${index} maxAgeMinutes`)
+
+    if (value.secretName !== undefined) {
+      assertNonEmptyString(value.secretName, `service ${serviceId} check ${index} secretName`)
     }
 
     return
@@ -712,6 +731,10 @@ export function parseStatusConfig(config: unknown): StatusConfig {
       assertPositiveInteger(service.intervalMinutes, `service ${service.id} interval minutes`)
     }
 
+    if (service.exposeIncidentReason !== undefined && typeof service.exposeIncidentReason !== 'boolean') {
+      throw new Error(`Invalid service ${service.id} exposeIncidentReason`)
+    }
+
     if (!Array.isArray(service.checks) || service.checks.length === 0) {
       throw new Error(`Invalid service ${service.id} checks`)
     }
@@ -774,6 +797,10 @@ export function parseStatusConfig(config: unknown): StatusConfig {
 
   if (config.retentionDays !== undefined) {
     assertPositiveInteger(config.retentionDays, 'retention days')
+  }
+
+  if (config.exposeIncidentReason !== undefined && typeof config.exposeIncidentReason !== 'boolean') {
+    throw new Error('Invalid exposeIncidentReason')
   }
 
   return config as StatusConfig

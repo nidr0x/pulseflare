@@ -21,7 +21,8 @@ CREATE TABLE IF NOT EXISTS service_status (
   checked_at TEXT NOT NULL,
   failing_since TEXT,
   failure_count INTEGER NOT NULL DEFAULT 0 CHECK (failure_count >= 0),
-  recovery_count INTEGER NOT NULL DEFAULT 0 CHECK (recovery_count >= 0)
+  recovery_count INTEGER NOT NULL DEFAULT 0 CHECK (recovery_count >= 0),
+  last_heartbeat_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS incidents (
@@ -43,6 +44,8 @@ CREATE TABLE IF NOT EXISTS daily_check_rollups (
   down_count INTEGER NOT NULL DEFAULT 0 CHECK (down_count >= 0),
   last_latency_ms INTEGER CHECK (last_latency_ms IS NULL OR last_latency_ms >= 0),
   last_latency_at TEXT,
+  latency_sum_ms INTEGER NOT NULL DEFAULT 0 CHECK (latency_sum_ms >= 0),
+  latency_count INTEGER NOT NULL DEFAULT 0 CHECK (latency_count >= 0),
   PRIMARY KEY (service_id, day, location_label)
 );
 

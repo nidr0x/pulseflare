@@ -259,7 +259,12 @@ function shapeService(service: PublicServicePayload, includeHistory: boolean) {
     return service
   }
 
-  const { history: _history, historyDays: _historyDays, ...compact } = service
+  const {
+    history: _history,
+    historyDays: _historyDays,
+    latencyHistory: _latencyHistory,
+    ...compact
+  } = service
   return compact
 }
 

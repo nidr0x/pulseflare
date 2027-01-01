@@ -510,4 +510,42 @@ describe('runConfiguredCheck', () => {
     })
     expect(missingFetcher).not.toHaveBeenCalled()
   })
+
+  it('evaluates passive heartbeat checks against maxAgeMinutes', async () => {
+    await expect(
+      runConfiguredCheck(
+        { type: 'heartbeat', maxAgeMinutes: 10 },
+        globalThis.fetch,
+        undefined,
+        undefined,
+        undefined,
+        {},
+        { lastHeartbeatAt: null, checkedAt: '2026-12-29T10:15:00.000Z' }
+      )
+    ).resolves.toMatchObject({ status: 'down', reason: 'No heartbeat received yet' })
+
+    await expect(
+      runConfiguredCheck(
+        { type: 'heartbeat', maxAgeMinutes: 10 },
+        globalThis.fetch,
+        undefined,
+        undefined,
+        undefined,
+        {},
+        { lastHeartbeatAt: '2026-12-29T10:10:00.000Z', checkedAt: '2026-12-29T10:15:00.000Z' }
+      )
+    ).resolves.toMatchObject({ status: 'up', locationLabel: 'heartbeat' })
+
+    await expect(
+      runConfiguredCheck(
+        { type: 'heartbeat', maxAgeMinutes: 10 },
+        globalThis.fetch,
+        undefined,
+        undefined,
+        undefined,
+        {},
+        { lastHeartbeatAt: '2026-12-29T10:00:00.000Z', checkedAt: '2026-12-29T10:15:00.000Z' }
+      )
+    ).resolves.toMatchObject({ status: 'down', locationLabel: 'heartbeat' })
+  })
 })

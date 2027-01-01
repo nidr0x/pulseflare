@@ -10,6 +10,7 @@ export type PublicServiceHistoryRecord = {
   uptimePercentage: number | null
   history: Array<'up' | 'degraded' | 'down' | 'unknown'>
   historyDays: string[]
+  latencyHistory: Array<number | null>
   locations: PublicServiceLocationRecord[]
 }
 
@@ -26,6 +27,7 @@ export type PublicIncidentRecord = {
   serviceName: string
   status: 'open' | 'resolved'
   impact: 'minor' | 'major'
+  latestReason: string | null
   openedAt: string
   resolvedAt: string | null
 }
@@ -56,6 +58,8 @@ type DailyCheckRollupD1Row = {
   up_count: number
   down_count: number
   last_latency_ms: number | null
+  latency_sum_ms?: number | null
+  latency_count?: number | null
 }
 
 type D1Result<T> = {
@@ -68,6 +72,7 @@ type IncidentD1Row = {
   service_name: string
   status: string
   impact: string
+  latest_reason?: string | null
   opened_at: string
   resolved_at: string | null
 }
@@ -192,6 +197,10 @@ function mapPublicLocationLabel(value: string): string {
     return 'Remote proxy'
   }
 
+  if (normalized === 'heartbeat') {
+    return 'Heartbeat'
+  }
+
   if (normalized.startsWith('region:')) {
     return normalized.slice('region:'.length) || 'Unknown region'
   }
@@ -211,7 +220,8 @@ export async function getPublicServiceHistory(
       `
         SELECT daily_check_rollups.service_id, daily_check_rollups.day,
                daily_check_rollups.location_label, daily_check_rollups.up_count,
-               daily_check_rollups.down_count, daily_check_rollups.last_latency_ms
+               daily_check_rollups.down_count, daily_check_rollups.last_latency_ms,
+               daily_check_rollups.latency_sum_ms, daily_check_rollups.latency_count
         FROM daily_check_rollups
         JOIN services ON services.id = daily_check_rollups.service_id
         WHERE services.is_active = 1 AND daily_check_rollups.day >= ?
@@ -223,12 +233,17 @@ export async function getPublicServiceHistory(
 
   const grouped = new Map<
     string,
-    { aggregate: DayHistory; locations: Map<string, { days: DayHistory; latencyMs: number | null }> }
+    {
+      aggregate: DayHistory
+      latencies: Map<string, { sum: number; count: number }>
+      locations: Map<string, { days: DayHistory; latencyMs: number | null }>
+    }
   >()
 
   for (const row of result.results ?? []) {
     const serviceHistory = grouped.get(row.service_id) ?? {
       aggregate: new Map<string, DayCounts>(),
+      latencies: new Map<string, { sum: number; count: number }>(),
       locations: new Map<string, { days: DayHistory; latencyMs: number | null }>(),
     }
     const locationLabel = row.location_label?.trim() || 'default'
@@ -239,6 +254,21 @@ export async function getPublicServiceHistory(
 
     addDayCounts(serviceHistory.aggregate, row.day, row.up_count, row.down_count)
     addDayCounts(location.days, row.day, row.up_count, row.down_count)
+    if (
+      typeof row.latency_count === 'number' &&
+      row.latency_count > 0 &&
+      typeof row.latency_sum_ms === 'number'
+    ) {
+      const dayLatency = serviceHistory.latencies.get(row.day) ?? { sum: 0, count: 0 }
+      dayLatency.sum += row.latency_sum_ms
+      dayLatency.count += row.latency_count
+      serviceHistory.latencies.set(row.day, dayLatency)
+    } else if (typeof row.last_latency_ms === 'number') {
+      const dayLatency = serviceHistory.latencies.get(row.day) ?? { sum: 0, count: 0 }
+      dayLatency.sum += row.last_latency_ms
+      dayLatency.count += 1
+      serviceHistory.latencies.set(row.day, dayLatency)
+    }
     if (location.latencyMs === null && row.last_latency_ms !== null) {
       location.latencyMs = row.last_latency_ms
     }
@@ -249,6 +279,10 @@ export async function getPublicServiceHistory(
   return new Map(
     [...grouped.entries()].map(([serviceId, serviceHistory]) => {
       const aggregate = summarizeDayHistory(dayKeys, serviceHistory.aggregate)
+      const latencyHistory = dayKeys.map((day) => {
+        const entry = serviceHistory.latencies.get(day)
+        return entry && entry.count > 0 ? Math.round(entry.sum / entry.count) : null
+      })
       const locations = [...serviceHistory.locations.entries()]
         .map(([label, location]) => ({
           label: mapPublicLocationLabel(label),
@@ -264,6 +298,7 @@ export async function getPublicServiceHistory(
         {
           ...aggregate,
           historyDays: dayKeys,
+          latencyHistory,
           locations,
         },
       ] as const
@@ -347,6 +382,7 @@ export async function listPublicIncidents(database: D1Database): Promise<PublicI
       services.name AS service_name,
       incidents.status,
       incidents.impact,
+      incidents.latest_reason,
       incidents.opened_at,
       incidents.resolved_at
     FROM incidents
@@ -363,6 +399,7 @@ export async function listPublicIncidents(database: D1Database): Promise<PublicI
     serviceName: row.service_name,
     status: mapIncidentStatus(row.status),
     impact: mapIncidentImpact(row.impact),
+    latestReason: row.latest_reason ?? null,
     openedAt: row.opened_at,
     resolvedAt: row.resolved_at,
   }))
