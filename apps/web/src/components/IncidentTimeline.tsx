@@ -1,10 +1,15 @@
-import type { IncidentRecord, MaintenanceRecord, PublicServiceOption, SnapshotLoadState } from '../lib/api'
+import { formatDuration, type IncidentRecord, type MaintenanceRecord, type PublicServiceOption, type SnapshotLoadState } from '../lib/api'
 import { formatTimestamp } from '../lib/format'
+
+export type IncidentStatusFilter = 'all' | 'open' | 'resolved'
+export type IncidentImpactFilter = 'all' | 'minor' | 'major'
 
 type IncidentTimelineProps = {
   incidents: IncidentRecord[]
   maintenance?: MaintenanceRecord[]
   selectedService?: string
+  selectedStatus?: IncidentStatusFilter
+  selectedImpact?: IncidentImpactFilter
   title?: string
   eyebrow?: string
   maxEntries?: number
@@ -41,6 +46,27 @@ export function filterEntriesByService<T extends { services: string[] }>(
   selectedService: string | undefined
 ): T[] {
   return entries.filter((entry) => matchesService(entry.services, selectedService))
+}
+
+export function filterIncidents(
+  incidents: IncidentRecord[],
+  filters: {
+    service?: string
+    status?: IncidentStatusFilter
+    impact?: IncidentImpactFilter
+  }
+): IncidentRecord[] {
+  return filterEntriesByService(incidents, filters.service).filter((incident) => {
+    if (filters.status && filters.status !== 'all' && incident.status !== filters.status) {
+      return false
+    }
+
+    if (filters.impact && filters.impact !== 'all' && incident.impact !== filters.impact) {
+      return false
+    }
+
+    return true
+  })
 }
 
 function getMaintenanceSortAt(entry: MaintenanceRecord): string {
@@ -80,6 +106,8 @@ export function IncidentTimeline({
   incidents,
   maintenance = [],
   selectedService,
+  selectedStatus = 'all',
+  selectedImpact = 'all',
   title = 'Recent incidents',
   eyebrow = 'Incident log',
   maxEntries,
@@ -87,8 +115,15 @@ export function IncidentTimeline({
   loadState = 'ready',
   onRetry,
 }: IncidentTimelineProps) {
-  const visibleIncidents = filterEntriesByService(incidents, selectedService)
-  const visibleMaintenance = filterEntriesByService(maintenance, selectedService)
+  const hasIncidentOnlyFilter = selectedStatus !== 'all' || selectedImpact !== 'all'
+  const visibleIncidents = filterIncidents(incidents, {
+    service: selectedService,
+    status: selectedStatus,
+    impact: selectedImpact,
+  })
+  const visibleMaintenance = hasIncidentOnlyFilter
+    ? []
+    : filterEntriesByService(maintenance, selectedService)
   const entries = mergeTimelineEntries(visibleIncidents, visibleMaintenance)
   const visibleEntries = typeof maxEntries === 'number' ? entries.slice(0, maxEntries) : entries
   const serviceNames = new Map(services.map((service) => [service.id, service.name]))
@@ -121,6 +156,9 @@ export function IncidentTimeline({
                 <p className="timeline-entry__footnote">
                   {entry.entryType === 'maintenance' ? 'Ended ' : 'Resolved '}
                   {formatTimestamp(entry.resolvedAt)}
+                  {Date.parse(entry.resolvedAt) >= Date.parse(entry.startedAt)
+                    ? ` (${formatDuration(Date.parse(entry.resolvedAt) - Date.parse(entry.startedAt))})`
+                    : ''}
                 </p>
               ) : null}
               <p className="timeline-entry__services">

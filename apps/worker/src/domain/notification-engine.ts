@@ -51,11 +51,13 @@ const MAX_RETRY_DELAY_MS = 60 * 60_000
 
 class NotificationDeliveryError extends Error {
   readonly retryAfterMs?: number
+  readonly permanent: boolean
 
-  constructor(message: string, retryAfterMs?: number) {
+  constructor(message: string, retryAfterMs?: number, permanent = false) {
     super(message)
     this.name = 'NotificationDeliveryError'
     this.retryAfterMs = retryAfterMs
+    this.permanent = permanent
   }
 }
 
@@ -415,7 +417,12 @@ async function assertOkResponse(
   try {
     if (!response.ok) {
       const retryAfterMs = parseRetryAfterMs(response.headers?.get('retry-after'), nowMs)
-      throw new NotificationDeliveryError(`${errorPrefix} ${response.status}`, retryAfterMs)
+      const permanent =
+        response.status >= 400 &&
+        response.status < 500 &&
+        response.status !== 408 &&
+        response.status !== 429
+      throw new NotificationDeliveryError(`${errorPrefix} ${response.status}`, retryAfterMs, permanent)
     }
   } finally {
     await response.body?.cancel().catch(() => undefined)
@@ -663,7 +670,8 @@ async function markNotificationFailure(
   claimId: string
 ): Promise<{ status: 'retrying' | 'failed'; attempts: number }> {
   const attempts = row.attempts + 1
-  const status = attempts >= MAX_NOTIFICATION_ATTEMPTS ? 'failed' : 'retrying'
+  const permanent = error instanceof NotificationDeliveryError && error.permanent
+  const status = permanent || attempts >= MAX_NOTIFICATION_ATTEMPTS ? 'failed' : 'retrying'
   const reason = error instanceof Error ? error.message.slice(0, 500) : 'Unknown notification delivery error'
   const retryAfterMs = error instanceof NotificationDeliveryError ? error.retryAfterMs : undefined
   const delayMs = Math.min(MAX_RETRY_DELAY_MS, Math.max(getRetryDelayMs(attempts), retryAfterMs ?? 0))

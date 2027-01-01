@@ -647,4 +647,43 @@ describe('POST /api/mcp', () => {
       result: {},
     })
   })
+
+  it('rejects oversized MCP request bodies with 413', async () => {
+    const { env } = createSeededFixture()
+    const oversized = JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'ping',
+      params: { pad: 'x'.repeat(65 * 1024) },
+    })
+    const response = await handleMcpRequest(
+      new Request('https://status.example.com/api/mcp', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: oversized,
+      }),
+      env,
+      NOW
+    )
+
+    expect(response.status).toBe(413)
+    await expect(response.json()).resolves.toEqual({ error: 'Payload Too Large' })
+  })
+
+  it('rejects JSON-RPC batches exceeding 10 requests with 400', async () => {
+    const { env } = createSeededFixture()
+    const batch = Array.from({ length: 11 }, (_, index) => ({
+      jsonrpc: '2.0',
+      id: index + 1,
+      method: 'ping',
+    }))
+    const response = await handleMcpRequest(mcpPost(batch), env, NOW)
+
+    expect(response.status).toBe(400)
+    await expect(response.json()).resolves.toMatchObject({
+      jsonrpc: '2.0',
+      id: null,
+      error: { code: -32600 },
+    })
+  })
 })

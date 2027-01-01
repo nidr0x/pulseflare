@@ -114,6 +114,14 @@ describe('deploy workflow', () => {
       /run:\s*npx wrangler rollback --yes --config apps\/worker\/wrangler\.deploy\.toml/
     )
   })
+
+  it('configures PULSEFLARE_MCP_TOKEN secret when provided', () => {
+    const workflow = readFileSync(WORKFLOW_PATH, 'utf8')
+    const deployJob = workflow.slice(workflow.indexOf('  deploy:'))
+
+    assert.match(deployJob, /PULSEFLARE_MCP_TOKEN:\s*\$\{\{\s*secrets\.PULSEFLARE_MCP_TOKEN\s*\}\}/)
+    assert.match(deployJob, /wrangler secret put PULSEFLARE_MCP_TOKEN/)
+  })
 })
 
 describe('publish-instance reusable workflow', () => {

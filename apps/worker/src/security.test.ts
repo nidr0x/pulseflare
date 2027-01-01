@@ -20,6 +20,9 @@ describe('security response headers', () => {
     expect(csp).not.toContain('fonts.googleapis.com')
     expect(csp).not.toContain('fonts.gstatic.com')
     expect(response.headers.get('referrer-policy')).toBe('strict-origin-when-cross-origin')
+    expect(response.headers.get('strict-transport-security')).toBe(
+      'max-age=31536000; includeSubDomains'
+    )
     expect(response.headers.get('x-content-type-options')).toBe('nosniff')
     await expect(response.text()).resolves.toBe('ok')
   })
@@ -58,6 +61,7 @@ describe('security response headers', () => {
       'cross-origin-opener-policy',
       'permissions-policy',
       'referrer-policy',
+      'strict-transport-security',
       'x-content-type-options',
     ]) {
       expect(parsed.get(name)).toBe(response.headers.get(name))

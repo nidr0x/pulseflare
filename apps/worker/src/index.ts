@@ -1,6 +1,7 @@
 import { handleBootstrapInstall, handleTestNotification } from './routes/bootstrap'
 import { handleMcpRequest } from './routes/mcp'
 import { getWorkerAssets } from './config'
+import { getRuntimeConfig } from './install'
 import { getObservabilityError, emitObservabilityEvent } from './observability'
 import { withSecurityHeaders } from './security'
 import { runScheduledChecks } from './domain/scheduler'
@@ -66,6 +67,36 @@ function methodNotAllowed(allow: string): Response {
   )
 }
 
+function withCorsHeaders(
+  response: Response,
+  options: { methods: string; headers?: string; exposeHeaders?: string }
+): Response {
+  const headers = new Headers(response.headers)
+  headers.set('access-control-allow-origin', '*')
+  headers.set('access-control-allow-methods', options.methods)
+
+  if (options.headers) {
+    headers.set('access-control-allow-headers', options.headers)
+  }
+
+  if (options.exposeHeaders) {
+    headers.set('access-control-expose-headers', options.exposeHeaders)
+  }
+
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  })
+}
+
+const PUBLIC_CORS_OPTIONS = { methods: 'GET, HEAD, OPTIONS' } as const
+const MCP_CORS_OPTIONS = {
+  methods: 'POST, OPTIONS',
+  headers: 'content-type, authorization, mcp-protocol-version',
+  exposeHeaders: 'mcp-protocol-version',
+} as const
+
 function asHeadResponse(response: Response): Response {
   return new Response(null, {
     status: response.status,
@@ -89,7 +120,8 @@ async function handleApiRequest(
     const bootstrapResponse = await handleBootstrapInstall(request, env)
 
     if (bootstrapResponse.ok) {
-      await purgePublicRouteCache(new URL(request.url).origin)
+      const serviceIds = getRuntimeConfig(env).services.map((service) => service.id)
+      await purgePublicRouteCache(new URL(request.url).origin, serviceIds)
     }
 
     return bootstrapResponse
@@ -104,7 +136,14 @@ async function handleApiRequest(
   }
 
   if (pathname === '/api/mcp') {
-    return handleMcpRequest(request, env)
+    if (request.method === 'OPTIONS') {
+      return withCorsHeaders(
+        new Response(null, { status: 204, headers: { 'cache-control': 'no-store' } }),
+        MCP_CORS_OPTIONS
+      )
+    }
+
+    return withCorsHeaders(await handleMcpRequest(request, env), MCP_CORS_OPTIONS)
   }
 
   const route = resolvePublicRoute(pathname)
@@ -113,8 +152,15 @@ async function handleApiRequest(
     return Response.json({ error: 'Not Found' }, { status: 404 })
   }
 
+  const isPublicCorsRoute = pathname.startsWith('/api/public/')
+
+  if (isPublicCorsRoute && request.method === 'OPTIONS') {
+    return withCorsHeaders(new Response(null, { status: 204 }), PUBLIC_CORS_OPTIONS)
+  }
+
   if (request.method !== 'GET' && request.method !== 'HEAD') {
-    return methodNotAllowed('GET, HEAD')
+    const response = methodNotAllowed('GET, HEAD')
+    return isPublicCorsRoute ? withCorsHeaders(response, PUBLIC_CORS_OPTIONS) : response
   }
 
   const cache = route.cache ? getDefaultCache() : undefined
@@ -128,21 +174,23 @@ async function handleApiRequest(
     const cached = await readFromEdgeCache(cache, cacheKey)
 
     if (cached) {
-      return request.method === 'HEAD' ? asHeadResponse(cached) : cached
+      const response = request.method === 'HEAD' ? asHeadResponse(cached) : cached
+      return isPublicCorsRoute ? withCorsHeaders(response, PUBLIC_CORS_OPTIONS) : response
     }
   }
 
   const response = await route.handler(env)
 
   if (request.method === 'HEAD') {
-    return asHeadResponse(response)
+    const headResponse = asHeadResponse(response)
+    return isPublicCorsRoute ? withCorsHeaders(headResponse, PUBLIC_CORS_OPTIONS) : headResponse
   }
 
   if (cache && cacheKey && response.ok) {
     storeInEdgeCache(cache, ctx, cacheKey, response)
   }
 
-  return response
+  return isPublicCorsRoute ? withCorsHeaders(response, PUBLIC_CORS_OPTIONS) : response
 }
 
 const worker = {

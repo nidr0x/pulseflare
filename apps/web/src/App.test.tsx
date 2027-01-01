@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 
 import App, { resolveRoutePath } from './App'
-import { filterEntriesByService, mergeTimelineEntries } from './components/IncidentTimeline'
+import { filterEntriesByService, filterIncidents, mergeTimelineEntries } from './components/IncidentTimeline'
 import { HeroStatus } from './components/HeroStatus'
 import { ServiceGroupList } from './components/ServiceGroupList'
 import {
@@ -213,6 +213,41 @@ describe('App', () => {
 
     expect(html).toContain('Incidents &amp; Maintenance')
     expect(html).toContain('Full incident history')
+    expect(html).toContain('aria-label="Filter incidents by status"')
+    expect(html).toContain('aria-label="Filter incidents by impact"')
+    expect(html).toContain('All statuses')
+    expect(html).toContain('All impacts')
+  })
+
+  it('filters incidents by status, impact, and service', () => {
+    const incidents = [
+      {
+        id: 'inc-1',
+        title: 'API outage',
+        status: 'open' as const,
+        impact: 'major' as const,
+        startedAt: '2026-04-25T08:00:00.000Z',
+        summary: 'API is down.',
+        services: ['api'],
+      },
+      {
+        id: 'inc-2',
+        title: 'Worker delay',
+        status: 'resolved' as const,
+        impact: 'minor' as const,
+        startedAt: '2026-04-24T08:00:00.000Z',
+        resolvedAt: '2026-04-24T08:10:00.000Z',
+        summary: 'Worker recovered.',
+        services: ['worker'],
+      },
+    ]
+
+    expect(filterIncidents(incidents, { status: 'open' }).map((i) => i.id)).toEqual(['inc-1'])
+    expect(filterIncidents(incidents, { impact: 'minor' }).map((i) => i.id)).toEqual(['inc-2'])
+    expect(
+      filterIncidents(incidents, { service: 'api', status: 'open', impact: 'major' }).map((i) => i.id)
+    ).toEqual(['inc-1'])
+    expect(filterIncidents(incidents, { service: 'api', status: 'resolved' })).toEqual([])
   })
 
   it('maps supported and unsupported paths into app routes', () => {
@@ -614,6 +649,7 @@ describe('App', () => {
     expect(html).toContain('[![Core API status]')
     expect(html).toContain('&lt;img src=&quot;/api/public/badge/api.svg&quot;')
     expect(html).toContain('Core API incident')
+    expect(html).toContain('(10 min)')
     expect(html).not.toContain('Other service incident')
   })
 
