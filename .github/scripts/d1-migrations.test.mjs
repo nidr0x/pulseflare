@@ -100,7 +100,6 @@ function query(scenario, sql) {
 
 function assertSchemaShape(scenario) {
   const expectedTables = [
-    'check_results',
     'daily_check_rollups',
     'incidents',
     'notification_outbox',
@@ -118,6 +117,10 @@ function assertSchemaShape(scenario) {
   assert.deepEqual(tableNames, expectedTables.slice().sort())
   assert.equal(
     query(scenario, "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'latency_points'").length,
+    0
+  )
+  assert.equal(
+    query(scenario, "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'check_results'").length,
     0
   )
 
@@ -155,6 +158,7 @@ const allMigrations = [
   '0007_query_indexes.sql',
   '0008_drop_latency_points.sql',
   '0009_optimize_d1_writes.sql',
+  '0010_drop_check_results.sql',
 ]
 
 describe('D1 migrations', () => {
@@ -214,6 +218,7 @@ describe('D1 migrations', () => {
         '0007_query_indexes.sql',
         '0008_drop_latency_points.sql',
         '0009_optimize_d1_writes.sql',
+        '0010_drop_check_results.sql',
       ])
       applyMigrations(scenario)
 
@@ -242,7 +247,6 @@ describe('D1 migrations', () => {
       assert.deepEqual(migrationRowsBeforeRepeat, allMigrations)
       const dataBeforeRepeat = {
         services: query(scenario, 'SELECT * FROM services'),
-        checkResults: query(scenario, 'SELECT * FROM check_results'),
         incidents: query(scenario, 'SELECT * FROM incidents'),
         rollups: query(scenario, 'SELECT * FROM daily_check_rollups'),
         snapshotState,
@@ -257,7 +261,6 @@ describe('D1 migrations', () => {
       assert.deepEqual(
         {
           services: query(scenario, 'SELECT * FROM services'),
-          checkResults: query(scenario, 'SELECT * FROM check_results'),
           incidents: query(scenario, 'SELECT * FROM incidents'),
           rollups: query(scenario, 'SELECT * FROM daily_check_rollups'),
           snapshotState: query(scenario, 'SELECT * FROM snapshot_state'),

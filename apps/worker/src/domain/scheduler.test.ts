@@ -756,7 +756,8 @@ describe('runScheduledChecks', () => {
       expect.any(Function),
       undefined,
       undefined,
-      undefined
+      undefined,
+      {}
     )
     expect(state.statuses[0]).toMatchObject({
       service_id: 'redis',

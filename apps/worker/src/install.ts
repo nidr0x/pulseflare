@@ -35,16 +35,6 @@ CREATE TABLE IF NOT EXISTS incidents (
   CHECK ((status = 'open' AND resolved_at IS NULL) OR status = 'resolved')
 );
 
-CREATE TABLE IF NOT EXISTS check_results (
-  id TEXT PRIMARY KEY,
-  service_id TEXT NOT NULL REFERENCES services(id) ON DELETE CASCADE,
-  recorded_at TEXT NOT NULL,
-  status TEXT NOT NULL CHECK (status IN ('up', 'down')),
-  reason TEXT NOT NULL,
-  latency_ms INTEGER CHECK (latency_ms IS NULL OR latency_ms >= 0),
-  location_label TEXT NOT NULL DEFAULT 'default'
-);
-
 CREATE TABLE IF NOT EXISTS daily_check_rollups (
   service_id TEXT NOT NULL REFERENCES services(id) ON DELETE CASCADE,
   day TEXT NOT NULL,
